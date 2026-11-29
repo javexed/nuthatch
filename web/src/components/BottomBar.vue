@@ -2,12 +2,12 @@
 // The bar at the bottom of a narrow screen: the pages used most, one tap
 // away, with the number of open problems; the rest under More.
 import { ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { type RouteLocationRaw, useRoute } from 'vue-router'
 import Icon from './Icon.vue'
 import { useProblemCount } from '../stores/problems'
 import { useSession } from '../stores/session'
 
-defineProps<{ more: { name: string; label: string }[] }>()
+defineProps<{ more: { name: string; label: string; to: RouteLocationRaw }[] }>()
 const emit = defineEmits<{ logout: [] }>()
 
 const session = useSession()
@@ -52,7 +52,7 @@ watch(() => route.fullPath, close)
   <dialog ref="sheet" class="sheet" aria-label="More" @click.self="close">
     <div class="sheet-body">
       <nav aria-label="More pages">
-        <RouterLink v-for="page in more" :key="page.name" :to="{ name: page.name }">{{ page.label }}</RouterLink>
+        <RouterLink v-for="page in more" :key="page.name" :to="page.to">{{ page.label }}</RouterLink>
       </nav>
       <div class="sheet-foot">
         <span v-if="session.session?.by_tailnet" class="who">Signed in by Tailscale as <strong>{{ session.session.user }}</strong></span>

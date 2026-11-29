@@ -390,6 +390,11 @@ test('a dashboard to start on: opened at the address and after logging in, the o
     // The overview is still in the menu, at an address of its own.
     await page.goto('/overview')
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    // Dashboards in the menu opens it too; the list is a link away, above it.
+    await page.getByRole('link', { name: 'Dashboards', exact: true }).first().click()
+    await expect(page).toHaveURL(new RegExp(`/dashboard/${made.id}$`))
+    await page.getByRole('navigation', { name: 'Where this is' }).getByRole('link', { name: 'Dashboards' }).click()
+    await expect(page).toHaveURL(/\/dashboards$/)
     // Opened afresh, after logging in, it opens there too.
     await page.context().clearCookies()
     await page.goto('/')
