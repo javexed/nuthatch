@@ -249,8 +249,9 @@ export class Client {
     return this.call('GET', '/api/v1/dashboards')
   }
 
-  dashboard(id: number): Promise<Dashboard> {
-    return this.call('GET', `/api/v1/dashboards/${id}`)
+  /** A dashboard; `seen`: it counts as the one opened last (not on a wall). */
+  dashboard(id: number, seen = true): Promise<Dashboard> {
+    return this.call('GET', `/api/v1/dashboards/${id}${seen ? '' : '?seen=0'}`)
   }
 
   newDashboard(draft: DashboardDraft): Promise<Dashboard> {

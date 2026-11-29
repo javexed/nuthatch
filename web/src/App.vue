@@ -96,7 +96,7 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
   <header v-if="session.session" class="bar">
     <RouterLink to="/" class="name"><img :src="logo" alt="" width="28" height="28" />nuthatch</RouterLink>
     <nav class="pages" aria-label="Pages">
-      <RouterLink v-for="page in PAGES" :key="page.name" :to="linkTo(page.name)">{{ page.label }}</RouterLink>
+      <RouterLink v-for="page in PAGES" :key="page.name" :to="linkTo(page.name)" :class="{ 'router-link-active': page.name === 'dashboards' && (route.name === 'dashboards' || route.name === 'dashboard') }">{{ page.label }}</RouterLink>
       <RouterLink v-if="session.session.config_backends.length > 0" :to="{ name: 'config' }">Config</RouterLink>
     </nav>
     <ConnectionDot />
