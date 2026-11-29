@@ -604,17 +604,27 @@ export interface AgentInstall {
   command: string
 }
 
+/** A key that signs agent binaries, as its certificate says. */
+export interface AgentSigner {
+  subject: string
+  algorithm: string
+  /** Hex SHA-256 of the public key, as agents know it. */
+  id: string
+  /** Until when the certificate says (ms); agents do not check it. */
+  until: number
+  self_signed: boolean
+}
+
 /** The key that signs the agent binaries (config_edit). */
 export interface AgentSigning {
-  signer?: {
-    subject: string
-    algorithm: string
-    /** Hex SHA-256 of the public key, as agents know it. */
-    id: string
-    /** Until when the certificate says (ms); agents do not check it. */
-    until: number
-    self_signed: boolean
-  }
+  /** A key kept here, or keys kept away from nuthatch (offline). */
+  mode?: 'here' | 'offline'
+  /** The key kept here. */
+  signer?: AgentSigner
+  /** Offline: the signing key and the recovery key. */
+  signers?: AgentSigner[]
+  /** Offline: when the keys were last handed over (ms). */
+  keys_at?: number
   /** When the binaries were last signed (ms), and their version. */
   signed?: { at: number; version?: string }
   /** Every binary served is signed. */

@@ -60,8 +60,8 @@ export interface AgentRow {
 export interface Asking {
   /** SHA-256 of the binary it has. */
   have: string
-  /** The key it takes signatures of, as nuthatch's signing.ts names it. */
-  signer?: string
+  /** The keys it takes signatures of, as nuthatch's signing.ts names them. */
+  signers?: string[]
   /** The binary it went back from. */
   refused?: string
 }
@@ -246,13 +246,14 @@ export class Agents {
    * put in place, if it is to be replaced. It is when the binary served
    * differs from what it has and it has not gone back from it, and one
    * was asked for or updates are automatic. Automatic only for an agent
-   * that takes signed binaries alone, by nuthatch's key (`signer`). */
-  update(host: string, served: Served | undefined, asking: Asking, auto: boolean, signer?: string, now = Date.now()): Served | undefined {
+   * that takes signed binaries alone, by one of nuthatch's keys (`keys`). */
+  update(host: string, served: Served | undefined, asking: Asking, auto: boolean, keys: string[] = [], now = Date.now()): Served | undefined {
     const refused = !!served && asking.refused === served.sum
-    const signs = asking.signer !== undefined
+    const signers = asking.signers ?? []
+    const signs = signers.length > 0
     try {
       const file = this.mark(host, '.asked')
-      writeFileSync(file, JSON.stringify({ ...(signs ? { signer: asking.signer } : {}), ...(refused ? { refused: true } : {}) }), { mode: 0o640 })
+      writeFileSync(file, JSON.stringify({ ...(signs ? { signer: signers.join(',') } : {}), ...(refused ? { refused: true } : {}) }), { mode: 0o640 })
       utimesSync(file, now / 1000, now / 1000)
     } catch {
       // Not kept: shown as not asking until the next time.
@@ -262,8 +263,8 @@ export class Agents {
       rmSync(this.mark(host, '.update'), { force: true })
       return undefined
     }
-    // An agent of another key refuses what this one signs.
-    if (signs && (asking.signer !== signer || !served.signed)) return undefined
+    // An agent of other keys refuses what these sign.
+    if (signs && (!signers.some((id) => keys.includes(id)) || !served.signed)) return undefined
     return (auto && signs) || this.wanted(host) ? served : undefined
   }
 
@@ -302,8 +303,8 @@ export class Agents {
     return this.files('.token')
   }
 
-  /** `signer`: the id of nuthatch's signing key, when it has one. */
-  async list(signer?: string): Promise<AgentRow[]> {
+  /** `keys`: the ids of the keys that sign the binaries, when they are. */
+  async list(keys: string[] = []): Promise<AgentRow[]> {
     const pools = await this.pools()
     const known = this.hosts()
     const waiting = this.files('.new').filter((h) => !known.includes(h))
@@ -319,7 +320,7 @@ export class Agents {
           ...(version ? { version } : {}),
           ...(asking ? { updater: true } : {}),
           ...(this.wanted(host) ? { updating: true } : {}),
-          ...(asking && signer ? { signs: said.signer === signer } : {}),
+          ...(asking && keys.length > 0 ? { signs: (said.signer ?? '').split(',').some((id) => keys.includes(id)) } : {}),
           ...(said.refused ? { refused: true } : {}),
         }
       }),

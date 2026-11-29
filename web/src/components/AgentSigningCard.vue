@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The key that signs the agent binaries, for config_edit: made here or
-// uploaded, and the binaries signed with it. Agents installed while there
-// is a key take only binaries it signed.
+// uploaded, and the binaries signed with it; or keys kept away from
+// nuthatch (offline), of which it is given the certificates only. Agents
+// installed while there are keys take only binaries they signed.
 import type { AgentSigning } from '@nuthatch/api'
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../stores/session'
@@ -9,8 +10,11 @@ import { api } from '../stores/session'
 const state = ref<AgentSigning | null>(null)
 const choosing = ref(false)
 const uploading = ref(false)
+const offline = ref(false)
 const cert = ref('')
 const key = ref('')
+const signingCert = ref('')
+const recoveryCert = ref('')
 const busy = ref(false)
 const error = ref('')
 
@@ -21,8 +25,11 @@ async function run(work: () => Promise<AgentSigning>) {
     state.value = await work()
     choosing.value = false
     uploading.value = false
+    offline.value = false
     cert.value = ''
     key.value = ''
+    signingCert.value = ''
+    recoveryCert.value = ''
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -43,15 +50,22 @@ function upload() {
 }
 function remove() {
   if (!confirm(LOSE)) return
-  void run(() => api.removeAgentSigningKey())
+  void run(() => (state.value?.mode === 'offline' ? api.removeOfflineSigning() : api.removeAgentSigningKey()))
 }
-async function read(event: Event, into: 'cert' | 'key') {
+function useOffline() {
+  if (state.value?.signer && !confirm('The key kept here is handed over to these keys and removed.')) return
+  void run(() => api.setOfflineSigning(`${signingCert.value.trim()}\n${recoveryCert.value.trim()}\n`))
+}
+const fields = { cert, key, signingCert, recoveryCert }
+async function read(event: Event, into: keyof typeof fields) {
   const file = (event.target as HTMLInputElement).files?.[0]
-  if (file) (into === 'cert' ? cert : key).value = await file.text()
+  if (file) fields[into].value = await file.text()
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString()
-const id = computed(() => state.value?.signer?.id.slice(0, 16).replace(/(.{4})(?!$)/g, '$1 ') ?? '')
+const short = (id: string) => id.slice(0, 16).replace(/(.{4})(?!$)/g, '$1 ')
+const id = computed(() => short(state.value?.signer?.id ?? ''))
+const held = computed(() => !!state.value?.signer || state.value?.mode === 'offline')
 </script>
 
 <template>
@@ -59,12 +73,13 @@ const id = computed(() => state.value?.signer?.id.slice(0, 16).replace(/(.{4})(?
     <div class="section-head">
       <h2>Agent signing</h2>
       <div v-if="state" class="row">
-        <template v-if="state.signer">
+        <template v-if="held">
           <button type="button" class="plain" :disabled="busy" @click="remove">Remove</button>
-          <button type="button" class="quiet" :disabled="busy" :aria-pressed="choosing" @click="choosing = !choosing">Replace</button>
-          <button v-if="state.unsigned.length > 0" type="button" :disabled="busy" @click="run(() => api.signAgents())">Sign</button>
+          <button v-if="state.signer" type="button" class="quiet" :disabled="busy" :aria-pressed="choosing" @click="choosing = !choosing">Replace</button>
+          <button v-if="state.signer && state.unsigned.length > 0" type="button" :disabled="busy" @click="run(() => api.signAgents())">Sign</button>
         </template>
         <template v-else>
+          <button type="button" class="quiet" :disabled="busy" :aria-pressed="offline" @click="offline = !offline">Offline keys</button>
           <button type="button" class="quiet" :disabled="busy" :aria-pressed="uploading" @click="uploading = !uploading">Upload</button>
           <button type="button" :disabled="busy" @click="make">Make a key</button>
         </template>
@@ -76,14 +91,40 @@ const id = computed(() => state.value?.signer?.id.slice(0, 16).replace(/(.{4})(?
         <p>
           <strong>{{ state.signer.subject }}</strong> <span class="by">{{ state.signer.algorithm }} · {{ id }} · {{ state.signer.self_signed ? 'self-signed' : `until ${day(state.signer.until)}` }}</span>
         </p>
-        <p v-if="state.current && state.signed" class="by">Signed{{ state.signed.version ? ` ${state.signed.version}` : '' }} · {{ day(state.signed.at) }}</p>
-        <p v-else-if="state.unsigned.length > 0" class="warning-text">Not signed: {{ state.unsigned.join(', ') }}</p>
         <div v-if="choosing" class="row">
+          <button type="button" class="quiet" :disabled="busy" :aria-pressed="offline" @click="offline = !offline">Offline keys</button>
           <button type="button" class="quiet" :disabled="busy" :aria-pressed="uploading" @click="uploading = !uploading">Upload</button>
           <button type="button" :disabled="busy" @click="make">Make a key</button>
         </div>
       </template>
-      <p v-else-if="!uploading" class="none">None</p>
+      <ul v-else-if="state.mode === 'offline'" class="managed in-card" aria-label="Offline keys">
+        <li v-for="(s, i) in state.signers ?? []" :key="s.id">
+          <div>
+            <strong>{{ i === 0 ? 'Signing key' : 'Recovery key' }}</strong> <span class="by">{{ s.algorithm }} · {{ short(s.id) }}</span>
+          </div>
+        </li>
+      </ul>
+      <p v-else-if="!uploading && !offline" class="none">None</p>
+      <template v-if="held">
+        <p v-if="state.keys_at" class="by">Keys handed over · {{ day(state.keys_at) }}</p>
+        <p v-if="state.current && state.signed" class="by">Signed{{ state.signed.version ? ` ${state.signed.version}` : '' }} · {{ day(state.signed.at) }}</p>
+        <p v-else-if="state.unsigned.length > 0" class="warning-text">Not signed: {{ state.unsigned.join(', ') }}</p>
+      </template>
+      <form v-if="offline" class="fields" aria-label="Offline keys" @submit.prevent="useOffline">
+        <label>
+          Signing key certificate
+          <textarea v-model="signingCert" name="offline-signing" rows="4" required spellcheck="false"></textarea>
+          <input type="file" accept=".pem,.crt,.cer" aria-label="Signing key certificate file" @change="read($event, 'signingCert')" />
+        </label>
+        <label>
+          Recovery key certificate
+          <textarea v-model="recoveryCert" name="offline-recovery" rows="4" required spellcheck="false"></textarea>
+          <input type="file" accept=".pem,.crt,.cer" aria-label="Recovery key certificate file" @change="read($event, 'recoveryCert')" />
+        </label>
+        <div class="buttons wide">
+          <button type="submit" :disabled="busy || signingCert.trim() === '' || recoveryCert.trim() === ''">Save</button>
+        </div>
+      </form>
       <form v-if="uploading" class="fields" aria-label="Upload a signing key" @submit.prevent="upload">
         <label>
           Certificate

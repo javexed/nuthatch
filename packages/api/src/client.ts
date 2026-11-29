@@ -201,6 +201,15 @@ export class Client {
     return this.call('DELETE', '/api/v1/agent-signing/key')
   }
 
+  /** Keys kept away from nuthatch: their two certificates, PEM. */
+  setOfflineSigning(certs: string): Promise<AgentSigning> {
+    return this.call('PUT', '/api/v1/agent-signing/offline', { certs })
+  }
+
+  removeOfflineSigning(): Promise<AgentSigning> {
+    return this.call('DELETE', '/api/v1/agent-signing/offline')
+  }
+
   /** Signs the agent binaries served now. */
   signAgents(): Promise<AgentSigning> {
     return this.call('POST', '/api/v1/agent-signing/sign')

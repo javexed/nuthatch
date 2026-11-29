@@ -2,7 +2,7 @@
 // dev/ssh-target: nuthatch logs in with a password given for that run,
 // sudo takes the same password, the agent joins checkd, and its token
 // becomes the host's.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -280,5 +280,116 @@ test('an agent installed with a signing key takes only binaries it signed later,
     await expect(agent.getByRole('button', { name: 'Install agent' })).toBeVisible()
   } finally {
     await page.request.delete('/api/v1/agent-signing/key', { headers })
+  }
+})
+
+/**
+ * `checkd sign`, as its owner runs it: the keys it says are read, and
+ * given back (to --new-keys) or given (to sign a build, or a handover).
+ */
+const checkd = join(here, '../../../checkd/target/debug/checkd')
+function sign(args: string[], given: string[] = []): Promise<{ out: string; keys: string[] }> {
+  return new Promise((done, fail) => {
+    const child = spawn(checkd, ['sign', ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    let answered = given.length > 0
+    if (answered) child.stdin.end(given.map((k) => `${k}\n`).join(''))
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString()
+      const keys = out.match(/checkd-key-1:[0-9a-f]{64}/g) ?? []
+      if (!answered && keys.length === 2) {
+        answered = true
+        child.stdin.end(`${keys[0]}\n${keys[1]}\n`)
+      }
+    })
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()))
+    child.on('close', (code) => (code === 0 ? done({ out, keys: out.match(/checkd-key-1:[0-9a-f]{64}/g) ?? [] }) : fail(new Error(`checkd sign ${args.join(' ')}: ${err || out}`))))
+  })
+}
+
+test('keys kept away from nuthatch: an agent pins both, and follows a handover from a lost signing key', async ({ page }) => {
+  test.skip(!target(), 'needs dev/ssh-target')
+  test.skip(test.info().project.name !== 'desktop', 'one install is enough')
+  test.setTimeout(600_000)
+  const bin = join(here, '../../dev/run/checkd/agent-bin')
+  const keysDir = mkdtempSync(join(tmpdir(), 'nuthatch-keys-'))
+  await login(page, 'admin')
+  const { csrf } = (await (await page.request.get('/api/v1/session')).json()) as { csrf: string }
+  const headers = { 'X-Nuthatch-CSRF': csrf }
+  try {
+    // The owner makes the two keys, and gives nuthatch their certificates.
+    const made = await sign(['--new-keys', join(keysDir, 'first')])
+    expect(made.keys).toHaveLength(2)
+    const [signingKey, recoveryKey] = made.keys as [string, string]
+    await page.goto('/config')
+    await chooseBackend(page, 'checkd')
+    const card = page.getByRole('region', { name: 'Agent signing' })
+    await card.getByRole('button', { name: 'Offline keys' }).click()
+    const form = card.getByRole('form', { name: 'Offline keys' })
+    await form.getByLabel('Signing key certificate', { exact: true }).fill(readFileSync(join(keysDir, 'first/signing.crt'), 'utf8'))
+    await form.getByLabel('Recovery key certificate', { exact: true }).fill(readFileSync(join(keysDir, 'first/recovery.crt'), 'utf8'))
+    await form.getByRole('button', { name: 'Save' }).click()
+    const keys = card.getByRole('list', { name: 'Offline keys' })
+    await expect(keys).toContainText('Signing key')
+    await expect(keys).toContainText('Recovery key')
+    await expect(card).toContainText('Not signed')
+    await expect(card.getByRole('button', { name: 'Sign' })).toHaveCount(0)
+    await fits(page)
+
+    // The build is signed where it was made.
+    await sign([bin], [signingKey])
+    await page.reload()
+    await chooseBackend(page, 'checkd')
+    await expect(card).toContainText('Signed')
+    await expect(card).not.toContainText('Not signed')
+
+    await page.goto('/host/checkd/lab2')
+    const agent = page.getByRole('region', { name: 'Agent of lab2' })
+    await agent.getByRole('button', { name: 'Install agent' }).click()
+    const ssh = agent.getByRole('form', { name: 'Over SSH' })
+    await ssh.getByLabel('SSH address').fill('127.0.0.1')
+    await ssh.getByLabel('Port').fill('2222')
+    await ssh.getByLabel('User').fill('admin')
+    await ssh.getByRole('button', { name: 'Look up host key' }).click()
+    await ssh.locator('input[name=ssh-password]').fill('admin-pass')
+    await ssh.getByRole('button', { name: 'Install' }).click()
+    await expect(page.getByRole('region', { name: 'Install over SSH' }).getByRole('status')).toHaveText('Installed', { timeout: 90_000 })
+    await expect.poll(() => existsSync(join(agentsDir, 'lab2.token')), { timeout: 20_000 }).toBe(true)
+    // It pins both keys.
+    expect(inTarget('grep', '-c', 'BEGIN CERTIFICATE', '/etc/checkd-agent/signer.crt').trim()).toBe('2')
+
+    // The signing key is lost: a new one, and a handover the recovery key signs.
+    const second = await sign(['--new-keys', join(keysDir, 'second')])
+    const newKey = second.keys[0] as string
+    await sign(['--replace-key', join(keysDir, 'second/signing.crt'), bin], [recoveryKey])
+    await page.goto('/config')
+    await chooseBackend(page, 'checkd')
+    await expect(card).toContainText('Keys handed over')
+    // What the lost key signed is not served any more; signed again with the new key, later.
+    await expect(card).toContainText('Not signed')
+    await page.waitForTimeout(1100)
+    await sign([bin], [newKey])
+
+    // The agent takes the handover, then a binary only the new key signed.
+    const exe = '/var/lib/checkd-agent/bin/checkd-agent'
+    const have = () => inTarget('sha256sum', exe).split(' ')[0]
+    const served = readFileSync(join(bin, 'SHA256SUMS'), 'utf8').match(/^([0-9a-f]{64}) +checkd-agent-linux-x86_64$/m)?.[1]
+    inTarget('sh', '-c', `cp ${exe} /tmp/older && printf x >> /tmp/older && install -o checkd-agent -m 755 /tmp/older ${exe} && systemctl restart checkd-agent`)
+    expect((await page.request.post('/api/v1/agents/checkd/lab2/update', { headers, data: {} })).status()).toBe(200)
+    const journal = () => inTarget('journalctl', '-u', 'checkd-agent', '--no-pager', '-n', '40')
+    await expect.poll(journal, { timeout: 150_000, intervals: [5000] }).toContain('took the keys handed over')
+    await expect.poll(have, { timeout: 150_000, intervals: [5000] }).toBe(served)
+    expect(inTarget('sh', '-c', `wc -l < ${exe}.keys`).trim()).toBe('1')
+    await expect.poll(journal, { timeout: 60_000 }).toContain('this binary connected, and stays')
+
+    await page.goto('/host/checkd/lab2')
+    page.once('dialog', (dialog) => void dialog.accept())
+    await agent.getByRole('button', { name: 'Remove' }).click()
+    await expect(agent.getByRole('button', { name: 'Install agent' })).toBeVisible()
+  } finally {
+    await page.request.delete('/api/v1/agent-signing/offline', { headers })
+    for (const name of ['SIGNATURES', 'KEYS']) rmSync(join(bin, name), { force: true })
+    rmSync(keysDir, { recursive: true, force: true })
   }
 })

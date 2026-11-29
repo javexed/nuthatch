@@ -76,6 +76,9 @@ export interface Deps {
   graphs?: Graphs
   /** Notifications pushed to browsers; without it, nobody can subscribe. */
   pusher?: Pusher
+  /** How often (ms) to look whether agent binaries have gone unsigned too
+   * long; not at all without it. */
+  unsignedEvery?: number
   /** Mark the session's cookie `Secure`: a proxy in front does TLS. */
   cookieSecure: boolean
   /** The built interface. */
@@ -1224,11 +1227,19 @@ export function buildApp(deps: Deps): Hono<Env> {
   const jobs = new Map<string, Job>()
   // The key that signs the agent binaries, and their signatures.
   const signing = new AgentSigning(deps.store)
-  /** The binaries a host is given: while nuthatch has a signing key, only
-   * signed ones, with their signatures. */
+  /** A handover of keys put beside the binaries, taken when it is new. */
+  function takeKeys(bin: string): void {
+    const taken = signing.takeKeys(bin)
+    if (!taken) return
+    if ('refused' in taken) deps.store.audit('', '', 'agent signing keys refused', taken.refused)
+    else deps.store.audit('', '', 'agent signing keys handed over', taken.ids.map((id) => id.slice(0, 16)).join(' '))
+  }
+  /** The binaries a host is given: while they are signed, only signed
+   * ones, with their signatures. */
   function servedSums(): { sums: Map<string, string>; signed?: Map<string, { sum: string; time: number; signature: string }> } {
     if (!deps.agentBin) return { sums: new Map() }
-    if (!signing.key()) return { sums: binaries(deps.agentBin) }
+    if (!signing.mode()) return { sums: binaries(deps.agentBin) }
+    takeKeys(deps.agentBin)
     const signed = signing.signedSums(deps.agentBin)
     return { sums: new Map([...signed].map(([file, s]) => [file, s.sum])), signed }
   }
@@ -1290,6 +1301,24 @@ export function buildApp(deps: Deps): Hono<Env> {
   }
   app.get('/api/v1/agent-signing', async (c) => {
     const { bin } = await signingOf(c)
+    takeKeys(bin)
+    return c.json(signing.state(bin))
+  })
+  // Keys kept away from nuthatch: the certificates of the signing key and
+  // the recovery key, made by `checkd sign --new-keys`.
+  app.put('/api/v1/agent-signing/offline', async (c) => {
+    const { user, bin } = await signingOf(c)
+    const { certs } = (await body(c)) as { certs?: unknown }
+    if (typeof certs !== 'string' || certs.length > 65536) throw new Refused('the two certificates, PEM')
+    const before = signing.mode()
+    signing.setOffline([certs])
+    deps.store.audit(user, '', 'agent signing keys', `offline ${signing.ids().map((id) => id.slice(0, 16)).join(' ')}${before === 'here' ? ', handed over from the key kept here' : ''}`)
+    return c.json(signing.state(bin))
+  })
+  app.delete('/api/v1/agent-signing/offline', async (c) => {
+    const { user, bin } = await signingOf(c)
+    signing.setOffline(null)
+    deps.store.audit(user, '', 'agent signing keys', 'offline removed')
     return c.json(signing.state(bin))
   })
   app.put('/api/v1/agent-signing/key', async (c) => {
@@ -1310,14 +1339,48 @@ export function buildApp(deps: Deps): Hono<Env> {
   })
   app.post('/api/v1/agent-signing/sign', async (c) => {
     const { user, bin } = await signingOf(c)
+    if (signing.mode() === 'offline') throw new Refused('the keys are kept away from nuthatch: sign with checkd sign')
     const signed = await signing.sign(bin)
     deps.store.audit(user, '', 'agent binaries signed', `${signed.version ?? ''} ${Object.keys(signed.files).length} files`.trim())
     return c.json(signing.state(bin))
   })
 
+  // Binaries that stay unsigned for three days are told of, once for each
+  // build, to the users who may sign them: agents are not updated until
+  // they are, and a lost key shows as a build that never is.
+  const UNSIGNED_FOR = 3 * 24 * 3600_000
+  async function tellUnsigned(now = Date.now()): Promise<void> {
+    const pusher = deps.pusher
+    if (!deps.agentBin || !pusher) return
+    const state = signing.unsignedSince(deps.agentBin, now)
+    if (!state || state.told || now - state.since < UNSIGNED_FOR) return
+    signing.toldUnsigned()
+    const days = Math.floor((now - state.since) / 86400_000)
+    const message = { title: 'Agent binaries not signed', body: `The agent binaries nuthatch serves came ${days} days ago and are not signed: agents are not updated until they are.`, url: 'config', tag: 'agent-signing' }
+    const told = new Set<string>()
+    for (const backend of deps.backends) {
+      let names: string[] = []
+      try {
+        names = (await backend.query('GET contacts\nColumns: name')).map((row) => String(row[0]))
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (told.has(name) || !(await who(name)).roles.has('config_edit')) continue
+        told.add(name)
+        await pusher.toUser(name, message, false).catch(() => undefined)
+        await pusher.toContact(backend, name, message, false).catch(() => undefined)
+      }
+    }
+    deps.store.audit('', '', 'agent binaries not signed', `told ${[...told].join(' ') || 'nobody'}`)
+  }
+  if (deps.unsignedEvery) {
+    setInterval(() => void tellUnsigned().catch((err: unknown) => console.error(`agent signing: ${err instanceof Error ? err.message : String(err)}`)), deps.unsignedEvery).unref()
+  }
+
   app.get('/api/v1/agents/:backend', async (c) => {
     const { agents } = await agentsOf(c)
-    const rows = await Promise.all((await agents.list(signing.id())).map((row) => rowOf(agents, row)))
+    const rows = await Promise.all((await agents.list(signing.ids())).map((row) => rowOf(agents, row)))
     const listen = deps.agentListen
     if (!listen) return c.json({ agents: rows })
     // For a host: the address on its network first.
@@ -1338,7 +1401,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     // Taken up at once, not at the next look round.
     const file = agents.inventoryFile(host)
     if (file && deps.setup && agents.hosts().includes(host)) await deps.setup.take(agents.backend.name, host, file.text, file.received)
-    const row = (await agents.list(signing.id())).find((r) => r.host === host)
+    const row = (await agents.list(signing.ids())).find((r) => r.host === host)
     return c.json({ inventory: deps.setup ? await deps.setup.view(agents.backend.name, host) : null, agent: row ? await rowOf(agents, row) : null })
   })
 
@@ -1532,8 +1595,8 @@ export function buildApp(deps: Deps): Hono<Env> {
     const agents = install && deps.agents?.get(install.backend)
     if (!install || !agents || !deps.agentBin) return c.text('This install code is used or has expired. Make a new one in nuthatch.\n', 404)
     const { sums, signed } = servedSums()
-    const held = signing.key()
-    const signer = held && signed ? { cert: held.cert, times: new Map([...signed].map(([file, s]) => [file, s.time])) } : undefined
+    const certs = signing.certs()
+    const signer = certs && signed ? { cert: certs, times: new Map([...signed].map(([file, s]) => [file, s.time])) } : undefined
     const facts = { install, settings: agents.settings, ca: agents.ca(), sums, ...(signer ? { signer } : {}) }
     deps.store.audit('', install.backend, 'agent install fetched', `${install.host} from ${address(c)}`)
     agents.noteFetched(install.host)
@@ -1541,10 +1604,12 @@ export function buildApp(deps: Deps): Hono<Env> {
   })
 
   // A host's agent asks whether it is to be replaced: with the host's
-  // token, its machine, the checksum of the binary it has, and the key it
+  // token, its machine, the checksum of the binary it has, and the keys it
   // takes signatures of. The answer is `none`, `update <file> <sha256>`,
   // or to an agent that checks signatures `update <file> <sha256> <time>
-  // <signature>` (checkd's docs/agent.md).
+  // <signature>`; to one that takes handovers of keys (keys=1) and has
+  // keys from before one, first `keys <hex>` on a line of its own
+  // (checkd's docs/agent.md).
   app.get('/agent/update/:backend/:host', (c) => {
     const host = c.req.param('host')
     const agents = deps.agents?.get(c.req.param('backend'))
@@ -1559,13 +1624,18 @@ export function buildApp(deps: Deps): Hono<Env> {
     const sum = file ? sums.get(file) : undefined
     const signature = file ? signed?.get(file) : undefined
     const served: Served | undefined = file && sum ? { file, sum, ...(signature ? { signed: { time: signature.time, signature: signature.signature } } : {}) } : undefined
-    const signer = sha('signer')
-    const asking = { have: c.req.query('have') ?? '', ...(signer ? { signer } : {}), ...(sha('refused') ? { refused: sha('refused') } : {}) }
-    const update = agents.update(host, served, asking, deps.agentUpdate === true, signing.id())
-    if (!update) return c.text('none\n', 200, { 'Cache-Control': 'no-store' })
+    const said = (c.req.query('signer') ?? '').split(',').filter((id) => /^[0-9a-f]{64}$/.test(id)).slice(0, 8)
+    // Handed over first, the agent takes the keys it is given.
+    const handover = said.length > 0 && c.req.query('keys') === '1' ? signing.handoverFor(said) : undefined
+    const signers = handover ? handover.to : said
+    const asking = { have: c.req.query('have') ?? '', ...(signers.length > 0 ? { signers } : {}), ...(sha('refused') ? { refused: sha('refused') } : {}) }
+    const update = agents.update(host, served, asking, deps.agentUpdate === true, signing.ids())
+    const keys = handover ? `keys ${Buffer.from(handover.text).toString('hex')}\n` : ''
+    if (handover) deps.store.audit('', agents.backend.name, 'agent keys handed over', `${host} from ${address(c)}`)
+    if (!update) return c.text(`${keys}none\n`, 200, { 'Cache-Control': 'no-store' })
     deps.store.audit('', agents.backend.name, 'agent update fetched', `${host} from ${address(c)}`)
-    const tail = signer && update.signed ? ` ${update.signed.time} ${update.signed.signature}` : ''
-    return c.text(`update ${update.file} ${update.sum}${tail}\n`, 200, { 'Cache-Control': 'no-store' })
+    const tail = signers.length > 0 && update.signed ? ` ${update.signed.time} ${update.signed.signature}` : ''
+    return c.text(`${keys}update ${update.file} ${update.sum}${tail}\n`, 200, { 'Cache-Control': 'no-store' })
   })
 
   app.get('/agent/bin/:file', async (c) => {

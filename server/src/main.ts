@@ -349,6 +349,7 @@ function main(): void {
     backends,
     store,
     pusher,
+    unsignedEvery: 3600_000,
     graphs,
     assistant,
     events: new Events(backends),
