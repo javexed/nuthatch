@@ -1595,7 +1595,7 @@ describe('agents', () => {
     writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(stranger.key, [lost.cert, recovery.cert], 2000))
     const refused = await call('GET', '')
     expect((refused.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
-    expect(s.store.auditTail(5).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('not signed by a key')
+    expect(s.store.auditTail(5).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('not signed by the recovery key')
     const keys = signHandover(recovery.key, [lost.cert, recovery.cert], 2000)
     writeFileSync(join(s.dir, 'bin', 'KEYS'), keys)
     const taken = await call('GET', '')
@@ -1612,9 +1612,33 @@ describe('agents', () => {
     const update = `update checkd-agent-linux-x86_64 ${sum} 2001 ${signBinary(lost.key, 'checkd-agent-linux-x86_64', sum, 2001)}\n`
     expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`${handed}${update}`)
     expect(await (await ask(`have=${old}&signer=${idOf(lost.cert)},${idOf(recovery.cert)}&keys=1`)).text()).toBe(update)
-    // An older handover is not taken again.
-    writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(recovery.key, [stranger.cert, recovery.cert], 1500))
-    expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(lost.cert), idOf(recovery.cert)])
+    // An older handover is not taken again; nor one the signing key signs, or one from the future.
+    for (const text of [signHandover(recovery.key, [stranger.cert, recovery.cert], 1500), signHandover(lost.key, [stranger.cert, recovery.cert], 2500), signHandover(recovery.key, [stranger.cert, recovery.cert], Math.floor(Date.now() / 1000) + 3 * 86400)]) {
+      writeFileSync(join(s.dir, 'bin', 'KEYS'), text)
+      expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(lost.cert), idOf(recovery.cert)])
+    }
+
+    // Lost again: a second handover. Each agent is given the one that leads on from its own keys.
+    const third = selfSigned('third')
+    const keys2 = signHandover(recovery.key, [third.cert, recovery.cert], 3000)
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), keys2)
+    expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(third.cert), idOf(recovery.cert)])
+    writeFileSync(join(s.dir, 'bin', 'SIGNATURES'), line(third.key, 'checkd-agent-linux-x86_64', sum, 3001))
+    const update3 = `update checkd-agent-linux-x86_64 ${sum} 3001 ${signBinary(third.key, 'checkd-agent-linux-x86_64', sum, 3001)}\n`
+    expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`${handed}none\n`)
+    expect(await (await ask(`have=${old}&signer=${idOf(lost.cert)},${idOf(recovery.cert)}&keys=1`)).text()).toBe(`keys ${Buffer.from(keys2).toString('hex')}\n${update3}`)
+    const now3 = `${idOf(third.cert)},${idOf(recovery.cert)}`
+    expect(await (await ask(`have=${old}&signer=${now3}&keys=1`)).text()).toBe(update3)
+    // An agent installed now is told how far the keys have come, and is given no handover.
+    const { command: again } = (await (await s.post({ host: 'web1', os: 'linux' })).json()) as { command: string }
+    const fresh = await (await s.app.request(new URL(urlOf(again)).pathname)).text()
+    expect(fresh).toContain('checkd-agent keys at 3000')
+    expect(fresh).toContain(third.cert.trim().split('\n')[1])
+    expect(fresh).not.toContain(signing.cert.trim().split('\n')[1])
+
+    // Offline keys are not replaced by others, or by a key kept here, without being removed first.
+    expect((await call('PUT', '/offline', { certs: stranger.cert + lost.cert })).status).toBe(400)
+    expect((await call('PUT', '/key', { make: true })).status).toBe(400)
   })
 
   it('hands a key kept here over to offline keys, for the agents installed with it', async () => {

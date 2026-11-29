@@ -591,7 +591,7 @@ echo "$sum  $new/checkd-agent" | sha256sum -c - >/dev/null || { echo "The downlo
 chmod 755 "$new/checkd-agent"
 chown checkd-agent "$new/checkd-agent"
 # What an earlier agent left: a binary on trial, one refused, and the rest.
-rm -f "$bin/checkd-agent.new" "$bin/checkd-agent.old" "$bin/checkd-agent.trial" "$bin/checkd-agent.refused" "$bin/checkd-agent.signed"
+rm -f "$bin/checkd-agent.new" "$bin/checkd-agent.old" "$bin/checkd-agent.trial" "$bin/checkd-agent.refused" "$bin/checkd-agent.signed" "$bin/checkd-agent.keys"
 ${signer ? `printf '%s\\n' "$signed" > "$new/checkd-agent.signed"
 chown checkd-agent "$new/checkd-agent.signed"
 mv -f "$new/checkd-agent.signed" "$bin/checkd-agent.signed"
@@ -708,8 +708,9 @@ $exe = Join-Path $bin 'checkd-agent.exe'
 Invoke-WebRequest -UseBasicParsing -Uri ${ps(`${base}/agent/bin/${file}`)} -OutFile "$exe.download"
 if ((Get-FileHash -Algorithm SHA256 "$exe.download").Hash.ToLower() -ne $sum) { Remove-Item "$exe.download"; throw 'The download does not match its checksum' }
 Move-Item -Force "$exe.download" $exe
-# Where the agent was before it could replace itself.
-Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir 'checkd-agent.exe')
+# Where the agent was before it could replace itself; the keys handed
+# over to an earlier agent.
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir 'checkd-agent.exe'), (Join-Path $bin 'checkd-agent.keys')
 Set-Content -NoNewline -Encoding ascii -Path (Join-Path $data 'token') -Value ${ps(install.token)}
 Set-Content -Encoding ascii -Path (Join-Path $data 'ca.crt') -Value @'
 ${ca.trim()}

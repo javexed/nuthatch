@@ -137,20 +137,30 @@ function signedBy(certs: string[], data: string, signature: Buffer): boolean {
   })
 }
 
-/** The keys a handover gives, when one of `certs` signed it and it is
- * later than `after`. */
-export function readHandover(text: string, certs: string[], after: number): { at: number; certs: string[] } {
+/** The keys a handover gives: two, a new signing key and the recovery
+ * key of `certs`, which signed it (or the one key there was, which hands
+ * over to two); later than `after`, and not later than a day from now.
+ * checkd's update.rs reads it the same way. */
+export function readHandover(text: string, certs: string[], after: number, now = Date.now()): { at: number; certs: string[] } {
   const cut = text.lastIndexOf('signature ')
   if (!text.startsWith(KEYS_HEAD) || cut < 0) throw new Refused('KEYS is not a handover of keys')
   const said = text.slice(0, cut)
   const signature = text.slice(cut + 'signature '.length).trim()
-  const at = Number(said.split('\n')[1])
-  if (!Number.isInteger(at) || !/^[0-9a-f]+$/.test(signature)) throw new Refused('KEYS is not a handover of keys')
-  if (!signedBy(certs, said, Buffer.from(signature, 'hex'))) throw new Refused('KEYS is not signed by a key nuthatch has')
-  if (at <= after) throw new Refused('KEYS is no later than the keys nuthatch has')
-  const given = allCerts(said)
+  const rest = said.slice(KEYS_HEAD.length)
+  const newline = rest.indexOf('\n')
+  const time = newline < 0 ? '' : rest.slice(0, newline)
+  if (!/^\d{1,15}$/.test(time) || !/^(?:[0-9a-f]{2})+$/.test(signature)) throw new Refused('KEYS is not a handover of keys')
+  const at = Number(time)
+  const given = allCerts(rest.slice(newline + 1))
   given.forEach(checkCert)
-  if (given.length === 0) throw new Refused('KEYS gives no keys')
+  if (given.length !== 2 || (rest.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length !== 2) throw new Refused('KEYS does not give two keys')
+  const by = certs.length >= 2 ? certs[1] : certs[0]
+  if (!by || !signedBy([by], said, Buffer.from(signature, 'hex'))) throw new Refused('KEYS is not signed by the recovery key nuthatch has')
+  const [newId, keptId] = idsOf(given)
+  if (certs.length >= 2 && keptId !== describe(by).id) throw new Refused('KEYS does not keep the recovery key')
+  if (idsOf(certs).includes(newId ?? '') || newId === keptId) throw new Refused('KEYS gives no new signing key')
+  if (at <= after) throw new Refused('KEYS is no later than the keys nuthatch has')
+  if (at > Math.floor(now / 1000) + 86400) throw new Refused('KEYS is from the future')
   return { at, certs: given }
 }
 
@@ -270,6 +280,7 @@ const idsOf = (certs: string[]) => certs.map((c) => describe(c).id)
 /** The key and the signatures, kept in the store. */
 export class AgentSigning {
   private readonly store: Store
+  private cache?: { seen: string; signatures: Map<string, SignatureOf> }
   constructor(store: Store) {
     this.store = store
   }
@@ -302,10 +313,11 @@ export class AgentSigning {
     return id ? [id] : []
   }
 
-  /** The certificates agents installed now are given, as one PEM text. */
+  /** The certificates agents installed now are given, as one PEM text,
+   * with when they were handed over to: no handover before is taken. */
   certs(): string | undefined {
     const offline = this.offline()
-    if (offline) return offline.certs.join('')
+    if (offline) return `${offline.at > 0 ? `checkd-agent keys at ${offline.at}\n` : ''}${offline.certs.join('')}`
     return this.key()?.cert
   }
 
@@ -325,7 +337,10 @@ export class AgentSigning {
     const at = Math.max(Math.floor(now / 1000), (this.signed()?.at ?? 0) + 1)
     const handovers = held ? [{ text: signHandover(held.key, certs, at), from: [describe(held.cert).id], to: ids }] : []
     this.store.setPref('', OFFLINE, JSON.stringify({ certs, at: held ? at : 0, handovers } satisfies Offline))
-    if (held) this.setKey(null)
+    if (held) {
+      this.setKey(null)
+      this.store.checkpoint()
+    }
   }
 
   /** Takes the handover in `dir/KEYS` when it is new: what it changed, or
@@ -353,10 +368,11 @@ export class AgentSigning {
     }
   }
 
-  /** The handover to give an agent that takes the keys `ids`: the first
-   * one signed by one of them that leads elsewhere. */
+  /** The handover to give an agent that takes the keys `ids`: the one
+   * that leads on from exactly those. */
   handoverFor(ids: string[]): { text: string; to: string[] } | undefined {
-    const found = this.offline()?.handovers.find((h) => h.from.some((id) => ids.includes(id)) && !h.to.every((id) => ids.includes(id)))
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id))
+    const found = this.offline()?.handovers.find((h) => same(h.from, ids))
     return found ? { text: found.text, to: found.to } : undefined
   }
 
@@ -417,8 +433,13 @@ export class AgentSigning {
       return out
     }
     let text = ''
+    let seen = ''
     try {
-      if (statSync(join(dir, 'SIGNATURES')).size <= 65536) text = readFileSync(join(dir, 'SIGNATURES'), 'utf8')
+      const found = statSync(join(dir, 'SIGNATURES'))
+      // Checked once for each file and keys, not at each request.
+      seen = `${found.mtimeMs} ${found.size} ${offline.certs.join('')}`
+      if (this.cache?.seen === seen) return this.cache.signatures
+      if (found.size <= 65536) text = readFileSync(join(dir, 'SIGNATURES'), 'utf8')
     } catch {
       return out
     }
@@ -427,6 +448,7 @@ export class AgentSigning {
       if (!file || !sum || !time || !signature || extra !== undefined || !/^\d+$/.test(time) || !/^[0-9a-f]+$/.test(signature)) continue
       if (signedBy(offline.certs, statement(file, sum, Number(time)), Buffer.from(signature, 'hex'))) out.set(file, { sum, time: Number(time), signature })
     }
+    this.cache = { seen, signatures: out }
     return out
   }
 

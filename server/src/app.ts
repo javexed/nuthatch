@@ -1311,6 +1311,8 @@ export function buildApp(deps: Deps): Hono<Env> {
     const { certs } = (await body(c)) as { certs?: unknown }
     if (typeof certs !== 'string' || certs.length > 65536) throw new Refused('the two certificates, PEM')
     const before = signing.mode()
+    // Given again, the handovers since would be lost: removed first, on purpose.
+    if (before === 'offline') throw new Refused('there are offline keys: remove them first')
     signing.setOffline([certs])
     deps.store.audit(user, '', 'agent signing keys', `offline ${signing.ids().map((id) => id.slice(0, 16)).join(' ')}${before === 'here' ? ', handed over from the key kept here' : ''}`)
     return c.json(signing.state(bin))
@@ -1326,6 +1328,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     const { cert, key, make } = (await body(c)) as { cert?: unknown; key?: unknown; make?: unknown }
     const held = make === true ? selfSigned('nuthatch agent signing') : typeof cert === 'string' && typeof key === 'string' && cert.length < 65536 && key.length < 65536 ? uploaded(cert, key) : null
     if (!held) throw new Refused('make, or a certificate and its key')
+    if (signing.mode() === 'offline') throw new Refused('the keys are kept away from nuthatch: remove the offline keys first')
     signing.setKey(held)
     const state = signing.state(bin)
     deps.store.audit(user, '', 'agent signing key', `${make === true ? 'made' : 'uploaded'} ${state.signer?.id.slice(0, 16) ?? ''}`)
@@ -1334,6 +1337,7 @@ export function buildApp(deps: Deps): Hono<Env> {
   app.delete('/api/v1/agent-signing/key', async (c) => {
     const { user, bin } = await signingOf(c)
     signing.setKey(null)
+    deps.store.checkpoint()
     deps.store.audit(user, '', 'agent signing key', 'removed')
     return c.json(signing.state(bin))
   })
@@ -1354,7 +1358,6 @@ export function buildApp(deps: Deps): Hono<Env> {
     if (!deps.agentBin || !pusher) return
     const state = signing.unsignedSince(deps.agentBin, now)
     if (!state || state.told || now - state.since < UNSIGNED_FOR) return
-    signing.toldUnsigned()
     const days = Math.floor((now - state.since) / 86400_000)
     const message = { title: 'Agent binaries not signed', body: `The agent binaries nuthatch serves came ${days} days ago and are not signed: agents are not updated until they are.`, url: 'config', tag: 'agent-signing' }
     const told = new Set<string>()
@@ -1372,6 +1375,7 @@ export function buildApp(deps: Deps): Hono<Env> {
         await pusher.toContact(backend, name, message, false).catch(() => undefined)
       }
     }
+    signing.toldUnsigned()
     deps.store.audit('', '', 'agent binaries not signed', `told ${[...told].join(' ') || 'nobody'}`)
   }
   if (deps.unsignedEvery) {
@@ -1629,7 +1633,11 @@ export function buildApp(deps: Deps): Hono<Env> {
     const handover = said.length > 0 && c.req.query('keys') === '1' ? signing.handoverFor(said) : undefined
     const signers = handover ? handover.to : said
     const asking = { have: c.req.query('have') ?? '', ...(signers.length > 0 ? { signers } : {}), ...(sha('refused') ? { refused: sha('refused') } : {}) }
-    const update = agents.update(host, served, asking, deps.agentUpdate === true, signing.ids())
+    // With offline keys, a build only for an agent that has them all: one
+    // a handover behind is given that first, and the build the next time.
+    const now = signing.ids()
+    const same = signers.length === now.length && signers.every((id) => now.includes(id))
+    const update = agents.update(host, served, asking, deps.agentUpdate === true, signing.mode() === 'offline' && !same ? [] : now)
     const keys = handover ? `keys ${Buffer.from(handover.text).toString('hex')}\n` : ''
     if (handover) deps.store.audit('', agents.backend.name, 'agent keys handed over', `${host} from ${address(c)}`)
     if (!update) return c.text(`${keys}none\n`, 200, { 'Cache-Control': 'no-store' })

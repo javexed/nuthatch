@@ -223,16 +223,22 @@ to it:
 
 `KEYS` beside the binaries is the handover: nuthatch takes it (**Keys
 handed over** on the Config page), gives the new keys to agents installed
-from then on, and passes it to the agents it has as they ask for updates.
-Each takes it only when one of its own keys signed it, keeps it, and from
-then on takes binaries the new key signs. A lost recovery key is replaced
-the same way, the signing key signing the handover. **Both keys lost:**
-make new ones, give their certificates, and install each agent again.
+from then on (with the time of the handover, so that they take none from
+before), and passes it to the agents it has as they ask for updates, each
+the handover that leads on from the keys it has. An agent takes one only
+when its recovery key signed it, keeps that key, and gives a new signing
+key; it then takes binaries the new key signs. Only the recovery key
+hands over: a stolen signing key cannot shut it out.
+
+**A lost recovery key, or both keys lost:** make new keys, remove the
+offline keys on the Config page, give the new certificates, and install
+each agent again.
 
 **From a key kept here:** giving offline keys while nuthatch has a key
-of its own hands that key over to them, signed by it, and removes it, so
-agents installed with it follow as above. An agent too old to take a
-handover is installed again.
+of its own hands that key over to them, signed by it, and removes it,
+from the store file too, so agents installed with it follow as above. A
+backup of the store from before still holds it. An agent too old to take
+a handover is installed again.
 
 Release builds of checkd are not signed yet: each site signs the
 binaries it serves with its own keys.

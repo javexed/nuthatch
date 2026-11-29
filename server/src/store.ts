@@ -159,6 +159,8 @@ export class Store {
   constructor(path: string, steps: readonly Step[] = MIGRATIONS) {
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL')
+    // What is deleted is overwritten: a key taken away leaves no copy in free pages.
+    this.db.exec('PRAGMA secure_delete = ON')
     prepare(this.db, steps)
   }
 
@@ -357,6 +359,12 @@ export class Store {
   /** Whether an MCP call was ever written down. */
   usedMcp(): boolean {
     return this.db.prepare("SELECT 1 FROM audit WHERE action = 'mcp' LIMIT 1").get() !== undefined
+  }
+
+  /** Writes the write-ahead log into the file and empties it, so that
+   * nothing taken away stays in it. */
+  checkpoint(): void {
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
   auditTail(limit: number): AuditRow[] {
