@@ -322,17 +322,24 @@ export class AgentSigning {
   }
 
   /** Keys kept away from nuthatch: the certificates of the signing key and
-   * the recovery key. A key kept here is handed over to them, so that its
-   * agents take them, and then removed. `null`: none any more. */
-  setOffline(given: string[] | null, now = Date.now()): void {
+   * of the recovery key, which alone hands over. A key kept here is handed
+   * over to them, so that its agents take them, and then removed. `null`:
+   * none any more. */
+  setOffline(given: { signing: string; recovery: string } | null, now = Date.now()): void {
     if (given === null) {
       this.store.setPref('', OFFLINE, '')
       return
     }
-    const certs = given.flatMap(allCerts)
+    const signing = allCerts(given.signing)
+    const recovery = allCerts(given.recovery)
+    if (signing.length !== 1 || recovery.length !== 1) throw new Refused('one certificate for each key')
+    const certs = [signing[0] ?? '', recovery[0] ?? '']
     certs.forEach(checkCert)
     const ids = idsOf(certs)
-    if (certs.length !== 2 || ids[0] === ids[1]) throw new Refused('two certificates: the signing key’s and the recovery key’s')
+    if (ids[0] === ids[1]) throw new Refused('two certificates of two keys')
+    // checkd sign names them: the one that may hand over is not put in the place of the one that may not.
+    const [signingName, recoveryName] = certs.map((c) => describe(c).subject)
+    if (signingName === 'checkd agent recovery key' || recoveryName === 'checkd agent signing key') throw new Refused('the signing key’s and the recovery key’s certificates are the other way round')
     const held = this.key()
     const at = Math.max(Math.floor(now / 1000), (this.signed()?.at ?? 0) + 1)
     const handovers = held ? [{ text: signHandover(held.key, certs, at), from: [describe(held.cert).id], to: ids }] : []
@@ -359,6 +366,9 @@ export class AgentSigning {
     try {
       const next = readHandover(text, offline.certs, offline.at)
       const to = idsOf(next.certs)
+      // A key handed over from before is not taken back: agents past it would not follow.
+      const before = new Set(offline.handovers.flatMap((h) => [...h.from, ...h.to]))
+      if (before.has(to[0] ?? '')) throw new Refused('KEYS hands back to a key handed over from before')
       const kept: Offline = { certs: next.certs, at: next.at, handovers: [...offline.handovers, { text, from: idsOf(offline.certs), to }] }
       this.store.setPref('', OFFLINE, JSON.stringify(kept))
       return { at: next.at, ids: to }
@@ -433,16 +443,14 @@ export class AgentSigning {
       return out
     }
     let text = ''
-    let seen = ''
     try {
-      const found = statSync(join(dir, 'SIGNATURES'))
-      // Checked once for each file and keys, not at each request.
-      seen = `${found.mtimeMs} ${found.size} ${offline.certs.join('')}`
-      if (this.cache?.seen === seen) return this.cache.signatures
-      if (found.size <= 65536) text = readFileSync(join(dir, 'SIGNATURES'), 'utf8')
+      if (statSync(join(dir, 'SIGNATURES')).size <= 65536) text = readFileSync(join(dir, 'SIGNATURES'), 'utf8')
     } catch {
       return out
     }
+    // Checked once for each text and keys, not at each request.
+    const seen = createHash('sha256').update(`${dir}\n${offline.certs.join('')}\n${text}`).digest('hex')
+    if (this.cache?.seen === seen) return this.cache.signatures
     for (const line of text.split('\n')) {
       const [file, sum, time, signature, extra] = line.trim().split(/\s+/)
       if (!file || !sum || !time || !signature || extra !== undefined || !/^\d+$/.test(time) || !/^[0-9a-f]+$/.test(signature)) continue

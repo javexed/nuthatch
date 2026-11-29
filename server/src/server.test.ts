@@ -1561,10 +1561,13 @@ describe('agents', () => {
     const idOf = (cert: string) => createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
     const [signing, recovery, lost, stranger] = [selfSigned('checkd agent signing key'), selfSigned('checkd agent recovery key'), selfSigned('new'), selfSigned('stranger')]
 
-    // Two certificates, of two keys.
-    expect((await call('PUT', '/offline', { certs: signing.cert })).status).toBe(400)
-    expect((await call('PUT', '/offline', { certs: signing.cert + signing.cert })).status).toBe(400)
-    const given = await call('PUT', '/offline', { certs: signing.cert + recovery.cert })
+    // One certificate for each of two keys, in their places.
+    expect((await call('PUT', '/offline', { signing: signing.cert })).status).toBe(400)
+    expect((await call('PUT', '/offline', { signing: signing.cert, recovery: signing.cert })).status).toBe(400)
+    expect((await call('PUT', '/offline', { signing: signing.cert + recovery.cert, recovery: recovery.cert })).status).toBe(400)
+    const swapped = await call('PUT', '/offline', { signing: recovery.cert, recovery: signing.cert })
+    expect([swapped.status, swapped.body.error]).toEqual([400, 'the signing key’s and the recovery key’s certificates are the other way round'])
+    const given = await call('PUT', '/offline', { signing: signing.cert, recovery: recovery.cert })
     expect(given.status).toBe(200)
     expect(given.body).toMatchObject({ mode: 'offline', current: false, unsigned: ['checkd-agent-linux-x86_64'] })
     expect((given.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
@@ -1637,7 +1640,11 @@ describe('agents', () => {
     expect(fresh).not.toContain(signing.cert.trim().split('\n')[1])
 
     // Offline keys are not replaced by others, or by a key kept here, without being removed first.
-    expect((await call('PUT', '/offline', { certs: stranger.cert + lost.cert })).status).toBe(400)
+    // A handover back to a key handed over from before is refused.
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(recovery.key, [lost.cert, recovery.cert], 4000))
+    expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(third.cert), idOf(recovery.cert)])
+    expect(s.store.auditTail(3).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('hands back')
+    expect((await call('PUT', '/offline', { signing: stranger.cert, recovery: lost.cert })).status).toBe(400)
     expect((await call('PUT', '/key', { make: true })).status).toBe(400)
   })
 
@@ -1647,7 +1654,7 @@ describe('agents', () => {
     const made = (await (await s.app.request('/api/v1/agent-signing/key', { method: 'PUT', headers: json, body: '{"make":true}' })).json()) as { signer: { id: string } }
     const here = new X509Certificate((JSON.parse(s.store.pref('', 'agent-signing') ?? '{}') as { cert: string }).cert)
     const [signing, recovery] = [selfSigned('s'), selfSigned('r')]
-    const moved = (await (await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ certs: signing.cert + recovery.cert }) })).json()) as Record<string, unknown>
+    const moved = (await (await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ signing: signing.cert, recovery: recovery.cert }) })).json()) as Record<string, unknown>
     expect(moved).toMatchObject({ mode: 'offline' })
     expect(s.store.pref('', 'agent-signing')).toBe('')
     expect(s.store.auditTail(3).find((a) => a.action === 'agent signing keys')?.detail).toContain('handed over from the key kept here')
@@ -1669,7 +1676,7 @@ describe('agents', () => {
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]['pusher']>
     const s = site({ authorized_for_config_edit: ['ops'] }, undefined, undefined, undefined, false, { pusher, unsignedEvery: 20 })
     const json = { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }
-    await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ certs: selfSigned('s').cert + selfSigned('r').cert }) })
+    await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ signing: selfSigned('s').cert, recovery: selfSigned('r').cert }) })
     const wait = () => new Promise((done) => setTimeout(done, 120))
     await wait()
     // Not yet three days.

@@ -1308,12 +1308,12 @@ export function buildApp(deps: Deps): Hono<Env> {
   // the recovery key, made by `checkd sign --new-keys`.
   app.put('/api/v1/agent-signing/offline', async (c) => {
     const { user, bin } = await signingOf(c)
-    const { certs } = (await body(c)) as { certs?: unknown }
-    if (typeof certs !== 'string' || certs.length > 65536) throw new Refused('the two certificates, PEM')
+    const { signing: signingCert, recovery } = (await body(c)) as { signing?: unknown; recovery?: unknown }
+    if (typeof signingCert !== 'string' || typeof recovery !== 'string' || signingCert.length > 32768 || recovery.length > 32768) throw new Refused('the signing key’s certificate and the recovery key’s, PEM')
     const before = signing.mode()
     // Given again, the handovers since would be lost: removed first, on purpose.
     if (before === 'offline') throw new Refused('there are offline keys: remove them first')
-    signing.setOffline([certs])
+    signing.setOffline({ signing: signingCert, recovery })
     deps.store.audit(user, '', 'agent signing keys', `offline ${signing.ids().map((id) => id.slice(0, 16)).join(' ')}${before === 'here' ? ', handed over from the key kept here' : ''}`)
     return c.json(signing.state(bin))
   })
@@ -1330,6 +1330,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     if (!held) throw new Refused('make, or a certificate and its key')
     if (signing.mode() === 'offline') throw new Refused('the keys are kept away from nuthatch: remove the offline keys first')
     signing.setKey(held)
+    deps.store.checkpoint()
     const state = signing.state(bin)
     deps.store.audit(user, '', 'agent signing key', `${make === true ? 'made' : 'uploaded'} ${state.signer?.id.slice(0, 16) ?? ''}`)
     return c.json(state)
@@ -1361,22 +1362,26 @@ export function buildApp(deps: Deps): Hono<Env> {
     const days = Math.floor((now - state.since) / 86400_000)
     const message = { title: 'Agent binaries not signed', body: `The agent binaries nuthatch serves came ${days} days ago and are not signed: agents are not updated until they are.`, url: 'config', tag: 'agent-signing' }
     const told = new Set<string>()
-    for (const backend of deps.backends) {
-      let names: string[] = []
-      try {
-        names = (await backend.query('GET contacts\nColumns: name')).map((row) => String(row[0]))
-      } catch {
-        continue
+    try {
+      for (const backend of deps.backends) {
+        let names: string[] = []
+        try {
+          names = (await backend.query('GET contacts\nColumns: name')).map((row) => String(row[0]))
+        } catch {
+          continue
+        }
+        for (const name of names) {
+          if (told.has(name) || !(await who(name)).roles.has('config_edit')) continue
+          told.add(name)
+          await pusher.toUser(name, message, false).catch(() => undefined)
+          await pusher.toContact(backend, name, message, false).catch(() => undefined)
+        }
       }
-      for (const name of names) {
-        if (told.has(name) || !(await who(name)).roles.has('config_edit')) continue
-        told.add(name)
-        await pusher.toUser(name, message, false).catch(() => undefined)
-        await pusher.toContact(backend, name, message, false).catch(() => undefined)
-      }
+    } finally {
+      // Once, also when it went wrong half-way: not again each hour.
+      signing.toldUnsigned()
+      deps.store.audit('', '', 'agent binaries not signed', `told ${[...told].join(' ') || 'nobody'}`)
     }
-    signing.toldUnsigned()
-    deps.store.audit('', '', 'agent binaries not signed', `told ${[...told].join(' ') || 'nobody'}`)
   }
   if (deps.unsignedEvery) {
     setInterval(() => void tellUnsigned().catch((err: unknown) => console.error(`agent signing: ${err instanceof Error ? err.message : String(err)}`)), deps.unsignedEvery).unref()

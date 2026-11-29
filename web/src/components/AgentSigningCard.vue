@@ -54,7 +54,7 @@ function remove() {
 }
 function useOffline() {
   if (state.value?.signer && !confirm('The key kept here is handed over to these keys and removed.')) return
-  void run(() => api.setOfflineSigning(`${signingCert.value.trim()}\n${recoveryCert.value.trim()}\n`))
+  void run(() => api.setOfflineSigning(signingCert.value, recoveryCert.value))
 }
 const fields = { cert, key, signingCert, recoveryCert }
 async function read(event: Event, into: keyof typeof fields) {
