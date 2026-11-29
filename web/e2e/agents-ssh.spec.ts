@@ -287,10 +287,12 @@ test('an agent installed with a signing key takes only binaries it signed later,
  * `checkd sign`, as its owner runs it: the keys it says are read, and
  * given back (to --new-keys) or given (to sign a build, or a handover).
  */
-const checkd = join(here, '../../../checkd/target/debug/checkd')
+const checkd = process.env.CHECKD ?? join(here, '../../../checkd/target/debug/checkd')
 function sign(args: string[], given: string[] = []): Promise<{ out: string; keys: string[] }> {
   return new Promise((done, fail) => {
-    const child = spawn(checkd, ['sign', ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
+    // In a session of its own, without a terminal: it says the keys on
+    // stdout, not on the terminal the tests were started from.
+    const child = spawn(checkd, ['sign', ...args], { stdio: ['pipe', 'pipe', 'pipe'], detached: true })
     let out = ''
     let err = ''
     let answered = given.length > 0

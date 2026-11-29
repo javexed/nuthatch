@@ -210,9 +210,10 @@ on take binaries signed by either key.
 `checkd sign` writes `SIGNATURES` beside the binaries; copy the
 directory to `[agents] bin` as before. Until then the Config page says
 **Not signed**, and after three days nuthatch tells the users who may
-sign (config_edit), by their notification channels: agents are not
-updated until the build is signed, and a lost key shows as a build that
-never is.
+sign (config_edit, and a contact of an engine), once for each build, by
+Web Push and their notification channels, when `[notifications]` is set
+up ([notifications](notifications.md)): agents are not updated until the
+build is signed, and a lost key shows as a build that never is.
 
 **A lost signing key:** the recovery key signs builds too, so updates go
 on at once. To have two keys again, make a new signing key and hand over

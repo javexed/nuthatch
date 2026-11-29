@@ -1360,7 +1360,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     const state = signing.unsignedSince(deps.agentBin, now)
     if (!state || state.told || now - state.since < UNSIGNED_FOR) return
     const days = Math.floor((now - state.since) / 86400_000)
-    const message = { title: 'Agent binaries not signed', body: `The agent binaries nuthatch serves came ${days} days ago and are not signed: agents are not updated until they are.`, url: 'config', tag: 'agent-signing' }
+    const message = { title: 'Agent binaries not signed', body: `The agent binaries nuthatch serves have not been signed for ${days} days; agents are not updated until they are.`, url: 'config', tag: 'agent-signing' }
     const told = new Set<string>()
     try {
       for (const backend of deps.backends) {

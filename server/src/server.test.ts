@@ -1599,6 +1599,11 @@ describe('agents', () => {
     const refused = await call('GET', '')
     expect((refused.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
     expect(s.store.auditTail(5).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('not signed by the recovery key')
+    // With what agents would refuse after its signature (a space, a CR): refused here too.
+    for (const tail of [' ', '\r\n']) {
+      writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(recovery.key, [lost.cert, recovery.cert], 2000).replace(/\n$/, tail))
+      expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
+    }
     const keys = signHandover(recovery.key, [lost.cert, recovery.cert], 2000)
     writeFileSync(join(s.dir, 'bin', 'KEYS'), keys)
     const taken = await call('GET', '')

@@ -11,9 +11,9 @@
 // Or the keys are kept away from nuthatch (offline): `checkd sign` makes
 // a signing key and a recovery key, which their owner keeps in a password
 // manager, and nuthatch is given their certificates only. Builds are signed
-// where they are made (`SIGNATURES` beside the binaries), and a lost key
-// is replaced by a handover the other key signs (`KEYS`): nuthatch takes
-// it, and passes it on to the agents as they ask for updates.
+// where they are made (`SIGNATURES` beside the binaries), and a lost
+// signing key is replaced by a handover the recovery key signs (`KEYS`):
+// nuthatch takes it, and passes it on to the agents as they ask for updates.
 
 import { X509Certificate, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from 'node:crypto'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
@@ -145,7 +145,8 @@ export function readHandover(text: string, certs: string[], after: number, now =
   const cut = text.lastIndexOf('signature ')
   if (!text.startsWith(KEYS_HEAD) || cut < 0) throw new Refused('KEYS is not a handover of keys')
   const said = text.slice(0, cut)
-  const signature = text.slice(cut + 'signature '.length).trim()
+  // Only the newline after it, as the agent reads it.
+  const signature = text.slice(cut + 'signature '.length).replace(/\n+$/, '')
   const rest = said.slice(KEYS_HEAD.length)
   const newline = rest.indexOf('\n')
   const time = newline < 0 ? '' : rest.slice(0, newline)

@@ -49,7 +49,7 @@ function upload() {
   void run(() => api.setAgentSigningKey({ cert: cert.value, key: key.value }))
 }
 function remove() {
-  if (!confirm(LOSE)) return
+  if (!confirm(state.value?.mode === 'offline' ? 'Agents installed with these keys take no updates until they are installed again.' : LOSE)) return
   void run(() => (state.value?.mode === 'offline' ? api.removeOfflineSigning() : api.removeAgentSigningKey()))
 }
 function useOffline() {
