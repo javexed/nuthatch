@@ -6,7 +6,9 @@ export const router = createRouter({
   history: APP ? createWebHashHistory() : createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: () => import('./views/Login.vue'), meta: { open: true } },
-    { path: '/', name: 'overview', component: () => import('./views/Overview.vue') },
+    // The start: the user's dashboard, or the site's, or the overview.
+    { path: '/', name: 'home', component: () => import('./views/Overview.vue') },
+    { path: '/overview', name: 'overview', component: () => import('./views/Overview.vue') },
     { path: '/problems', name: 'problems', component: () => import('./views/Problems.vue') },
     { path: '/hosts', name: 'hosts', component: () => import('./views/Hosts.vue') },
     { path: '/services', name: 'services', component: () => import('./views/Services.vue') },
@@ -32,6 +34,8 @@ router.beforeEach(async (to) => {
   const session = useSession()
   if (!session.asked) await session.load().catch(() => undefined)
   if (!session.session && !to.meta.open) return { name: 'login', query: { to: to.fullPath } }
-  if (session.session && to.name === 'login') return { name: 'overview' }
+  if (session.session && to.name === 'login') return { name: 'home' }
+  const start = session.session?.start
+  if (to.name === 'home') return start ? { name: 'dashboard', params: { id: String(start.id) }, query: to.query, replace: true } : { name: 'overview', query: to.query, replace: true }
   return true
 })

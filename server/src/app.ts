@@ -454,8 +454,41 @@ export function buildApp(deps: Deps): Hono<Env> {
       config_backends: configBackends,
       agent_backends: roles.has('config_edit') && deps.agentBin ? [...(deps.agents?.keys() ?? [])] : [],
       ...assistantFor(identity, roles),
+      ...startOf(identity.user),
     }
     return c.json(answer)
+  })
+
+  // The dashboard a user starts on: their own choice, else the site's
+  // (config_edit sets it), when they may see it; else the overview.
+  function startOf(user: string): { start?: { id: number; mine: boolean }; site_start?: number } {
+    const read = (who: string) => {
+      const id = Number(deps.store.pref(who, 'start') ?? '')
+      return Number.isInteger(id) && id > 0 ? id : undefined
+    }
+    const mine = read(user)
+    const site = read('')
+    const id = [mine, site].find((d) => d !== undefined && deps.store.dashboard(user, d))
+    return { ...(id ? { start: { id, mine: id === mine } } : {}), ...(site ? { site_start: site } : {}) }
+  }
+
+  app.put('/api/v1/start', async (c) => {
+    const { user, peer } = c.get('identity')
+    if (peer) throw new Forbidden('the start dashboard is chosen at its own site')
+    const { dashboard, everyone } = (await body(c)) as { dashboard?: unknown; everyone?: unknown }
+    if (dashboard !== null && !(Number.isInteger(dashboard) && (dashboard as number) > 0)) throw new Refused('a dashboard, or null')
+    const id = dashboard as number | null
+    const row = id === null ? null : deps.store.dashboard(user, id)
+    if (id !== null && !row) throw new Refused('no such dashboard')
+    if (everyone === true) {
+      if (!(await who(user)).roles.has('config_edit')) throw new Forbidden('the start dashboard for everyone is for the role config_edit')
+      if (row && !row.shared) throw new Refused('a shared dashboard, which everyone may see')
+      deps.store.setPref('', 'start', id === null ? '' : String(id))
+      deps.store.audit(user, '', 'start dashboard', id === null ? 'none for everyone' : `${row?.title ?? id} for everyone`)
+    } else {
+      deps.store.setPref(user, 'start', id === null ? '' : String(id))
+    }
+    return c.json(startOf(user))
   })
 
   app.get('/api/v1/tokens', (c) => c.json(deps.store.tokens(c.get('identity').user)))

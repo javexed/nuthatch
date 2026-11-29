@@ -567,6 +567,49 @@ describe('a host to write', () => {
 })
 
 describe('dashboards', () => {
+  it('open at the start: a user’s own, else the site’s that config_edit chose, when they may see it', async () => {
+    const store = new Store(':memory:')
+    const app = buildApp({ backends: [], store, events: new Events([]), roles: new RolesConfig({ authorized_for_config_edit: ['ann'] }), limiter: new Limiter(), cookieSecure: false })
+    const as = (user: string) => {
+      const token = store.newToken(user, 't').token
+      return (method: string, path: string, body?: unknown) =>
+        app.request(path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+    }
+    const [ann, bob] = [as('ann'), as('bob')]
+    const make = async (call: typeof ann, title: string, shared: boolean) => ((await (await call('POST', '/api/v1/dashboards', { title, shared, widgets: [] })).json()) as { id: number }).id
+    const [wall, notes, mine] = [await make(ann, 'Wall', true), await make(ann, 'Notes', false), await make(bob, 'Mine', false)]
+    const start = async (call: typeof ann) => {
+      const s = (await (await call('GET', '/api/v1/session')).json()) as { start?: unknown; site_start?: unknown }
+      return { start: s.start, site_start: s.site_start }
+    }
+    expect(await start(bob)).toEqual({ start: undefined, site_start: undefined })
+
+    // Each chooses their own, among those they may see.
+    expect((await bob('PUT', '/api/v1/start', { dashboard: mine })).status).toBe(200)
+    expect(await start(bob)).toEqual({ start: { id: mine, mine: true }, site_start: undefined })
+    expect((await bob('PUT', '/api/v1/start', { dashboard: notes })).status).toBe(400)
+    expect((await bob('PUT', '/api/v1/start', { dashboard: 'x' })).status).toBe(400)
+
+    // Everyone's: config_edit only, and only a shared one.
+    expect((await bob('PUT', '/api/v1/start', { dashboard: mine, everyone: true })).status).toBe(403)
+    expect((await ann('PUT', '/api/v1/start', { dashboard: notes, everyone: true })).status).toBe(400)
+    expect((await ann('PUT', '/api/v1/start', { dashboard: wall, everyone: true })).status).toBe(200)
+    expect(store.auditTail(3).find((a) => a.action === 'start dashboard')?.detail).toBe('Wall for everyone')
+    // A user's own comes first; without it, the site's.
+    expect(await start(bob)).toEqual({ start: { id: mine, mine: true }, site_start: wall })
+    await bob('PUT', '/api/v1/start', { dashboard: null })
+    expect(await start(bob)).toEqual({ start: { id: wall, mine: false }, site_start: wall })
+    // One they may no longer see, or that is gone, is passed over.
+    const body = ((await (await ann('GET', `/api/v1/dashboards/${wall}`)).json()) as Record<string, unknown>)
+    expect((await ann('PUT', `/api/v1/dashboards/${wall}`, { ...body, shared: false })).status).toBe(200)
+    expect(await start(bob)).toEqual({ start: undefined, site_start: wall })
+    expect(await start(ann)).toEqual({ start: { id: wall, mine: false }, site_start: wall })
+    await ann('DELETE', `/api/v1/dashboards/${wall}`)
+    expect(await start(ann)).toEqual({ start: undefined, site_start: wall })
+    await ann('PUT', '/api/v1/start', { dashboard: null, everyone: true })
+    expect(await start(ann)).toEqual({ start: undefined, site_start: undefined })
+  })
+
   it('have subjects at the top, panels that follow them, and read those kept before subjects', async () => {
     const store = new Store(':memory:')
     const app = buildApp({ backends: [], store, events: new Events([]), roles: new RolesConfig(), limiter: new Limiter(), cookieSecure: false })

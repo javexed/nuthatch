@@ -26,6 +26,25 @@ const router = useRouter()
 const session = useSession()
 
 const dashboard = ref<Dashboard | null>(null)
+
+// Where nuthatch opens: this dashboard, for this user or (config_edit) for
+// everyone who has chosen none.
+const starting = ref(false)
+const startHere = computed(() => session.session?.start?.mine === true && session.session.start.id === Number(props.id))
+const startAll = computed(() => session.session?.site_start === Number(props.id))
+const mayStartAll = computed(() => !!session.session?.roles.includes('config_edit') && (dashboard.value?.shared === true || startAll.value))
+async function setStart(everyone: boolean) {
+  starting.value = true
+  try {
+    const on = everyone ? startAll.value : startHere.value
+    await api.setStart(on ? null : Number(props.id), everyone)
+    await session.load()
+  } catch (err) {
+    error.value = err instanceof ApiError ? err.message : 'Server unreachable'
+  } finally {
+    starting.value = false
+  }
+}
 const body = ref<DashboardBody | null>(null)
 const error = ref('')
 const selected = ref<number | null>(null)
@@ -615,11 +634,13 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
         <button v-if="arranging" type="button" class="quiet" :aria-pressed="tray" @click="tray = !tray">+ Panel</button>
         <button v-if="arranging" type="button" class="quiet" :disabled="!canUndo" @click="undo">Undo</button>
         <button type="button" class="quiet" @click="toWall">Wall</button>
-        <span v-if="mayEdit" class="more">
+        <span class="more">
           <button type="button" class="quiet" aria-label="More" :aria-expanded="menu" @click="menu = !menu">⋯</button>
           <div v-if="menu" class="card more-menu">
+            <label class="check"><input type="checkbox" name="start" :checked="startHere" :disabled="starting" @change="setStart(false)" /> Start here</label>
+            <label v-if="mayStartAll" class="check"><input type="checkbox" name="start-all" :checked="startAll" :disabled="starting" @change="setStart(true)" /> Start here for everyone</label>
             <label v-if="mine" class="check"><input v-model="body.shared" type="checkbox" name="shared" /> Shared</label>
-            <button type="button" class="plain" @click="exportIt">Export</button>
+            <button v-if="mayEdit" type="button" class="plain" @click="exportIt">Export</button>
             <button v-if="mine" type="button" class="plain" @click="remove">Delete</button>
           </div>
         </span>

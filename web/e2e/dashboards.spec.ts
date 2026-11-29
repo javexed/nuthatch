@@ -5,7 +5,7 @@
 // walls that take turns.
 import { readFileSync } from 'node:fs'
 import { type Page, expect, test } from '@playwright/test'
-import { ENGINES, fits, livestatus, login, logout, send } from './helpers'
+import { ENGINES, fits, livestatus, login, logout, password, send } from './helpers'
 
 const desktop = () => test.info().project.name === 'desktop'
 const panel = (page: Page, name: string | RegExp) => page.getByRole('region', { name, exact: true })
@@ -364,5 +364,47 @@ test('dashboards take turns on a wall', async ({ page }) => {
   for (const id of ids) {
     await page.goto(`/dashboard/${id}`)
     await deleteOpen(page)
+  }
+})
+
+test('a dashboard to start on: opened at the address and after logging in, the overview one tap away', async ({ page }, info) => {
+  // One user's own choice, on one project: the other tests' logins are not sent elsewhere.
+  test.skip(info.project.name !== 'desktop', 'a choice of the user, kept on the server')
+  await login(page, 'viewer')
+  const { csrf } = (await (await page.request.get('/api/v1/session')).json()) as { csrf: string }
+  const headers = { 'X-Nuthatch-CSRF': csrf }
+  const made = (await (await page.request.post('/api/v1/dashboards', { headers, data: { title: 'Start e2e', shared: false, widgets: [{ type: 'problems', of: 'hosts', show: 'problems', layout: { x: 0, y: 0, w: 6, h: 3 } }] } })).json()) as { id: number }
+  try {
+    await page.goto(`/dashboard/${made.id}`)
+    await page.getByRole('button', { name: 'More' }).click()
+    const here = page.getByLabel('Start here', { exact: true })
+    await expect(here).not.toBeChecked()
+    // Not config_edit: not for everyone.
+    await expect(page.getByLabel('Start here for everyone')).toHaveCount(0)
+    await here.check()
+    await expect(here).toBeChecked()
+    await page.goto('/')
+    await expect(page).toHaveURL(new RegExp(`/dashboard/${made.id}$`))
+    // One's own dashboard opens to be changed in place: its title is a field.
+    await expect(page.getByLabel('Title')).toHaveValue('Start e2e')
+    // The overview is still in the menu, at an address of its own.
+    await page.goto('/overview')
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    // Opened afresh, after logging in, it opens there too.
+    await page.context().clearCookies()
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/login/)
+    await page.getByLabel('User').fill('viewer')
+    await page.getByLabel('Password').fill(password)
+    await page.getByRole('button', { name: 'Log in' }).click()
+    await expect(page).toHaveURL(new RegExp(`/dashboard/${made.id}$`))
+    await page.getByRole('button', { name: 'More' }).click()
+    await page.getByLabel('Start here', { exact: true }).uncheck()
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  } finally {
+    const now = (await (await page.request.get('/api/v1/session')).json()) as { csrf: string }
+    await page.request.put('/api/v1/start', { headers: { 'X-Nuthatch-CSRF': now.csrf }, data: { dashboard: null } })
+    await page.request.delete(`/api/v1/dashboards/${made.id}`, { headers: { 'X-Nuthatch-CSRF': now.csrf } })
   }
 })

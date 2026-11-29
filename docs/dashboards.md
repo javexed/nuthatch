@@ -115,3 +115,13 @@ ticking several and **Wall** shows them in turn, every so many seconds.
   asks as the one who looks: the same dashboard shows an administrator
   everything and another user what is theirs.
 - Kept in nuthatch's store, not in the engines' config.
+
+## Where nuthatch opens
+
+nuthatch's address, the logo and the installed app open the Overview,
+or a dashboard chosen to start on: in a dashboard's **⋯** menu, **Start
+here**, for oneself. Someone with the role config_edit may also choose
+**Start here for everyone** on a shared dashboard: it opens for each user
+who has chosen none. A user's own choice comes first; a dashboard deleted,
+or no longer shared with them, is passed over. The Overview stays in the
+menu (`/overview`).
