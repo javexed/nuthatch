@@ -119,8 +119,9 @@ ticking several and **Wall** shows them in turn, every so many seconds.
 ## Where nuthatch opens
 
 nuthatch's address, the logo and the installed app open the Overview,
-and **Dashboards** in the menu the list of dashboards; or both open a
-dashboard chosen to start on (its list stays a link away, above it): in a dashboard's **⋯** menu, **Start
+and **Dashboards** in the menu the dashboard opened last (or the list,
+before any); or both open a dashboard chosen to start on (the list stays
+a link away, above each dashboard): in a dashboard's **⋯** menu, **Start
 here**, for oneself. Someone with the role config_edit may also choose
 **Start here for everyone** on a shared dashboard: it opens for each user
 who has chosen none. A user's own choice comes first; a dashboard deleted,

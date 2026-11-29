@@ -87,6 +87,8 @@ async function load() {
   try {
     const d = await api.dashboard(Number(props.id))
     dashboard.value = d
+    // Dashboards in the menu leads back here (the server keeps it too).
+    if (session.session) session.session.last_dashboard = d.id
     body.value = { title: d.title, shared: d.shared, range: d.range, ...(d.subjects ? { subjects: d.subjects } : {}), widgets: d.widgets }
     kept.value = lastSeen = JSON.stringify(body.value)
     history.length = 0

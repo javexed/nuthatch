@@ -460,8 +460,9 @@ export function buildApp(deps: Deps): Hono<Env> {
   })
 
   // The dashboard a user starts on: their own choice, else the site's
-  // (config_edit sets it), when they may see it; else the overview.
-  function startOf(user: string): { start?: { id: number; mine: boolean }; site_start?: number } {
+  // (config_edit sets it), when they may see it; else the overview. And the
+  // last one they opened, for Dashboards in the menu.
+  function startOf(user: string): { start?: { id: number; mine: boolean }; site_start?: number; last_dashboard?: number } {
     const read = (who: string) => {
       const id = Number(deps.store.pref(who, 'start') ?? '')
       return Number.isInteger(id) && id > 0 ? id : undefined
@@ -469,7 +470,9 @@ export function buildApp(deps: Deps): Hono<Env> {
     const mine = read(user)
     const site = read('')
     const id = [mine, site].find((d) => d !== undefined && deps.store.dashboard(user, d))
-    return { ...(id ? { start: { id, mine: id === mine } } : {}), ...(site ? { site_start: site } : {}) }
+    const last = Number(deps.store.pref(user, 'last-dashboard') ?? '')
+    const seen = Number.isInteger(last) && last > 0 && deps.store.dashboard(user, last) ? last : undefined
+    return { ...(id ? { start: { id, mine: id === mine } } : {}), ...(site ? { site_start: site } : {}), ...(seen ? { last_dashboard: seen } : {}) }
   }
 
   app.put('/api/v1/start', async (c) => {
@@ -835,8 +838,12 @@ export function buildApp(deps: Deps): Hono<Env> {
   app.get('/api/v1/dashboards', (c) => c.json(deps.store.dashboards(c.get('identity').user).map(fromRow)))
 
   app.get('/api/v1/dashboards/:id', (c) => {
-    const row = deps.store.dashboard(c.get('identity').user, Number(c.req.param('id')))
-    return row ? c.json(fromRow(row)) : c.json({ error: 'no such dashboard' }, 404)
+    const { user } = c.get('identity')
+    const row = deps.store.dashboard(user, Number(c.req.param('id')))
+    if (!row) return c.json({ error: 'no such dashboard' }, 404)
+    // The last one each user opened: where Dashboards in the menu leads.
+    if (deps.store.pref(user, 'last-dashboard') !== String(row.id)) deps.store.setPref(user, 'last-dashboard', String(row.id))
+    return c.json(fromRow(row))
   })
 
   app.post('/api/v1/dashboards', async (c) => {

@@ -63,10 +63,11 @@ async function logout() {
 }
 
 /** Where a page of the menu leads: Dashboards to the dashboard to start
- * on, when there is one (its list is a link away, at the top of it). */
+ * on, else the one opened last, when there is one (the list is a link
+ * away, at the top of it). */
 function linkTo(name: string): RouteLocationRaw {
-  const start = session.session?.start
-  return name === 'dashboards' && start ? { name: 'dashboard', params: { id: String(start.id) } } : { name }
+  const id = session.session?.start?.id ?? session.session?.last_dashboard
+  return name === 'dashboards' && id ? { name: 'dashboard', params: { id: String(id) } } : { name }
 }
 
 const PAGES = [

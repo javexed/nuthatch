@@ -407,6 +407,9 @@ test('a dashboard to start on: opened at the address and after logging in, the o
     await page.getByLabel('Start here', { exact: true }).uncheck()
     await page.goto('/')
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    // Without one to start on, Dashboards in the menu goes back to the one opened last.
+    await page.getByRole('link', { name: 'Dashboards', exact: true }).first().click()
+    await expect(page).toHaveURL(new RegExp(`/dashboard/${made.id}$`))
   } finally {
     const now = (await (await page.request.get('/api/v1/session')).json()) as { csrf: string }
     await page.request.put('/api/v1/start', { headers: { 'X-Nuthatch-CSRF': now.csrf }, data: { dashboard: null } })

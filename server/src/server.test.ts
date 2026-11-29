@@ -608,6 +608,19 @@ describe('dashboards', () => {
     expect(await start(ann)).toEqual({ start: undefined, site_start: wall })
     await ann('PUT', '/api/v1/start', { dashboard: null, everyone: true })
     expect(await start(ann)).toEqual({ start: undefined, site_start: undefined })
+
+    // The one each opened last, while they may see it.
+    const last = async (call: typeof ann) => ((await (await call('GET', '/api/v1/session')).json()) as { last_dashboard?: number }).last_dashboard
+    expect(await last(bob)).toBe(undefined)
+    await bob('GET', `/api/v1/dashboards/${mine}`)
+    expect(await last(bob)).toBe(mine)
+    await bob('GET', `/api/v1/dashboards/${notes}`)
+    expect(await last(bob)).toBe(mine)
+    const shown = await make(ann, 'Shown', true)
+    await bob('GET', `/api/v1/dashboards/${shown}`)
+    expect(await last(bob)).toBe(shown)
+    await ann('DELETE', `/api/v1/dashboards/${shown}`)
+    expect(await last(bob)).toBe(undefined)
   })
 
   it('have subjects at the top, panels that follow them, and read those kept before subjects', async () => {

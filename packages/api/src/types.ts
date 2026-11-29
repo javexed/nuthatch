@@ -44,6 +44,8 @@ export interface Session {
   start?: { id: number; mine: boolean }
   /** The site's start dashboard, as config_edit set it. */
   site_start?: number
+  /** The dashboard the user opened last, while they may see it. */
+  last_dashboard?: number
   /** Backends whose agents this user may add here. */
   agent_backends?: string[]
   /** The assistant, where it is set up and this user may use it or set its key. */
