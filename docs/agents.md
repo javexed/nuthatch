@@ -180,7 +180,69 @@ While there is a key:
 
 Signing in nuthatch moves the trust from whoever can write `[agents]
 bin` to whoever has the role config_edit, and to this machine: whoever
-can read nuthatch's store has the key.
+can read nuthatch's store has the key. Offline keys (below) take it away
+from nuthatch altogether.
+
+### Offline keys
+
+The keys are kept by whoever builds the agents, in a password manager,
+and nuthatch is given their certificates only: it serves binaries signed
+elsewhere and can sign none itself, so whoever takes nuthatch over cannot
+change an agent either.
+
+**Once**, where the agents are built, with checkd's `checkd sign`:
+
+    checkd sign --new-keys ~/agent-keys
+
+It says two keys, each a line of text: a **signing key**, for each new
+build, and a **recovery key**, to replace a lost signing key. Save each
+in your password manager, as two entries (the recovery key also on paper,
+or apart); it asks for both back before it writes anything. Then
+`~/agent-keys` holds `signing.crt` and `recovery.crt`: on **Config →
+Agent signing**, **Offline keys**, give both. Agents installed from then
+on take binaries signed by either key.
+
+**Each build:**
+
+    scripts/build-agents.sh            # in checkd
+    checkd sign dist/agent             # asks for the signing key
+
+`checkd sign` writes `SIGNATURES` beside the binaries; copy the
+directory to `[agents] bin` as before. Until then the Config page says
+**Not signed**, and after three days nuthatch tells the users who may
+sign (config_edit, and a contact of an engine), once for each build, by
+Web Push and their notification channels, when `[notifications]` is set
+up ([notifications](notifications.md)): agents are not updated until the
+build is signed, and a lost key shows as a build that never is.
+
+**A lost signing key:** the recovery key signs builds too, so updates go
+on at once. To have two keys again, make a new signing key and hand over
+to it:
+
+    checkd sign --new-keys ~/agent-keys-2          # keep its signing key; drop its recovery key
+    checkd sign --replace-key ~/agent-keys-2/signing.crt dist/agent   # asks for the recovery key
+
+`KEYS` beside the binaries is the handover: nuthatch takes it (**Keys
+handed over** on the Config page), gives the new keys to agents installed
+from then on (with the time of the handover, so that they take none from
+before), and passes it to the agents it has as they ask for updates, each
+the handover that leads on from the keys it has. An agent takes one only
+when its recovery key signed it, keeps that key, and gives a new signing
+key; it then takes binaries the new key signs. Only the recovery key
+hands over: a stolen signing key cannot shut it out.
+
+**A lost recovery key, or both keys lost:** make new keys, remove the
+offline keys on the Config page, give the new certificates, and install
+each agent again.
+
+**From a key kept here:** giving offline keys while nuthatch has a key
+of its own hands that key over to them, signed by it, and removes it,
+from the store file too, so agents installed with it follow as above. A
+backup of the store from before still holds it. An agent too old to take
+a handover is installed again.
+
+Release builds of checkd are not signed yet: each site signs the
+binaries it serves with its own keys.
 
 ### Going back
 

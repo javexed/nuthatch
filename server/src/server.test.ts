@@ -28,7 +28,7 @@ import { Pusher, digestOf, messageOf, parseNotice } from './push.ts'
 import { compare, limits, merge, rows, stats } from './query.ts'
 import { bySubnet, inside, networksOf, probeCommand, readProbe, ufwGaps } from './reach.ts'
 import { RemoteSite } from './remote.ts'
-import { selfSigned, signBinary, statement } from './signing.ts'
+import { selfSigned, signBinary, signHandover, statement } from './signing.ts'
 import { Store } from './store.ts'
 import { checkSubscription, encrypt, newServerKeys, publicKeyOf, vapid } from './webpush.ts'
 
@@ -1359,7 +1359,7 @@ describe('how a service takes passive results', () => {
 
 describe('agents', () => {
   const urlOf = (command: string) => /'(https?:\/\/[^']+)'/.exec(command)?.[1] ?? ''
-  function site(roles: Record<string, string[]>, agentBase: string | undefined = 'https://nuthatch.example.test', agentListen?: Parameters<typeof buildApp>[0]['agentListen'], engine = 'engine.example.test:4730', agentUpdate = false) {
+  function site(roles: Record<string, string[]>, agentBase: string | undefined = 'https://nuthatch.example.test', agentListen?: Parameters<typeof buildApp>[0]['agentListen'], engine = 'engine.example.test:4730', agentUpdate = false, extra: Partial<Parameters<typeof buildApp>[0]> = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'nuthatch-agents-'))
     mkdirSync(join(dir, 'agents'))
     mkdirSync(join(dir, 'bin'))
@@ -1370,6 +1370,7 @@ describe('agents', () => {
     writeFileSync(join(dir, 'bin', 'SHA256SUMS'), `${sum}  checkd-agent-linux-x86_64\n${sum}  checkd-agent-windows-x86_64.exe\n`)
     const backend = fake('site', (request) => {
       if (request.startsWith('GET contactgroups')) return []
+      if (request === 'GET contacts\nColumns: name') return [['ops'], ['viewer']]
       if (request.startsWith('GET hosts\nColumns: name\nFilter: name = ')) return request.endsWith('= web1') || request.endsWith('= win1') ? [[request.split('= ')[1]]] : []
       return []
     })
@@ -1381,6 +1382,7 @@ describe('agents', () => {
     const app = buildApp({
       backends: [backend], store, events: new Events([]), roles: new RolesConfig(roles), limiter: new Limiter(), cookieSecure: false, devUser: 'ops',
       agents: new Map([['site', agents]]), agentBin: join(dir, 'bin'), agentBase, agentListen, agentUpdate,
+      ...extra,
     })
     const post = (body: unknown) => app.request('/api/v1/agents/site', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }, body: JSON.stringify(body) })
     return { dir, app, post, store, reloads: () => reloads }
@@ -1545,6 +1547,153 @@ describe('agents', () => {
     writeFileSync(join(s.dir, 'agents', 'web1.update'), '')
     expect(await (await ask(`have=${old}`)).text()).toBe(`update checkd-agent-linux-x86_64 ${other}\n`)
     expect(store.auditTail(10).map((a) => a.action)).toEqual(expect.arrayContaining(['agent signing key', 'agent binaries signed']))
+  })
+
+  it('takes keys kept away from nuthatch: their certificates, their signatures, and a handover from a lost key', async () => {
+    const sum = createHash('sha256').update('ELF').digest('hex')
+    const old = createHash('sha256').update('older').digest('hex')
+    const s = site({ authorized_for_config_edit: ['ops'] }, undefined, undefined, undefined, true)
+    const json = { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }
+    const call = async (method: string, path: string, body?: unknown) => {
+      const answer = await s.app.request(`/api/v1/agent-signing${path}`, { method, headers: json, ...(body ? { body: JSON.stringify(body) } : {}) })
+      return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
+    }
+    const idOf = (cert: string) => createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
+    const [signing, recovery, lost, stranger] = [selfSigned('checkd agent signing key'), selfSigned('checkd agent recovery key'), selfSigned('new'), selfSigned('stranger')]
+
+    // One certificate for each of two keys, in their places.
+    expect((await call('PUT', '/offline', { signing: signing.cert })).status).toBe(400)
+    expect((await call('PUT', '/offline', { signing: signing.cert, recovery: signing.cert })).status).toBe(400)
+    expect((await call('PUT', '/offline', { signing: signing.cert + recovery.cert, recovery: recovery.cert })).status).toBe(400)
+    const swapped = await call('PUT', '/offline', { signing: recovery.cert, recovery: signing.cert })
+    expect([swapped.status, swapped.body.error]).toEqual([400, 'the signing key’s and the recovery key’s certificates are the other way round'])
+    const given = await call('PUT', '/offline', { signing: signing.cert, recovery: recovery.cert })
+    expect(given.status).toBe(200)
+    expect(given.body).toMatchObject({ mode: 'offline', current: false, unsigned: ['checkd-agent-linux-x86_64'] })
+    expect((given.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
+    expect(given.body.signer).toBeUndefined()
+    // nuthatch signs nothing itself.
+    expect((await call('POST', '/sign')).status).toBe(400)
+
+    // Signed where they were built: a line by a stranger, or for another sum, is not taken.
+    const line = (key: string, file: string, s2: string, t: number) => `${file} ${s2} ${t} ${signBinary(key, file, s2, t)}`
+    writeFileSync(join(s.dir, 'bin', 'SIGNATURES'), [line(stranger.key, 'checkd-agent-linux-x86_64', sum, 1000), line(signing.key, 'checkd-agent-windows-x86_64.exe', sum, 1000)].join('\n'))
+    expect((await call('GET', '')).body).toMatchObject({ current: false })
+    writeFileSync(join(s.dir, 'bin', 'SIGNATURES'), `${line(signing.key, 'checkd-agent-linux-x86_64', sum, 1000)}\nnonsense\n`)
+    expect((await call('GET', '')).body).toMatchObject({ current: true, unsigned: [], signed: { at: 1000_000 } })
+
+    writeFileSync(join(s.dir, 'agents', 'web1.token'), 'the-token\n')
+    const ask = (query: string) => s.app.request(`/agent/update/site/web1?arch=x86_64&${query}`, { headers: { authorization: 'Bearer the-token' } })
+    const both = `${idOf(signing.cert)},${idOf(recovery.cert)}`
+    expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`update checkd-agent-linux-x86_64 ${sum} 1000 ${signBinary(signing.key, 'checkd-agent-linux-x86_64', sum, 1000)}\n`)
+    expect(await (await ask(`have=${old}&signer=${idOf(stranger.cert)}`)).text()).toBe('none\n')
+    // Installs pin both keys.
+    const { command } = (await (await s.post({ host: 'web1', os: 'linux' })).json()) as { command: string }
+    const script = await (await s.app.request(new URL(urlOf(command)).pathname)).text()
+    expect(script).toContain('--update-signer /etc/checkd-agent/signer.crt')
+    for (const cert of [signing.cert, recovery.cert]) expect(script).toContain(cert.trim().split('\n')[1])
+    expect(script).toContain(`signed='1000'`)
+
+    // The signing key is lost: a handover the recovery key signs.
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(stranger.key, [lost.cert, recovery.cert], 2000))
+    const refused = await call('GET', '')
+    expect((refused.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
+    expect(s.store.auditTail(5).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('not signed by the recovery key')
+    // With what agents would refuse after its signature (a space, a CR): refused here too.
+    for (const tail of [' ', '\r\n']) {
+      writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(recovery.key, [lost.cert, recovery.cert], 2000).replace(/\n$/, tail))
+      expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(signing.cert), idOf(recovery.cert)])
+    }
+    const keys = signHandover(recovery.key, [lost.cert, recovery.cert], 2000)
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), keys)
+    const taken = await call('GET', '')
+    expect((taken.body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(lost.cert), idOf(recovery.cert)])
+    expect(taken.body).toMatchObject({ keys_at: 2000_000, current: false })
+    expect(s.store.auditTail(5).find((a) => a.action === 'agent signing keys handed over')).toBeDefined()
+    // What the lost key signed is no longer served; an agent of the old keys gets the handover first.
+    const handed = `keys ${Buffer.from(keys).toString('hex')}\n`
+    expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`${handed}none\n`)
+    // Not to one that cannot take it.
+    expect(await (await ask(`have=${old}&signer=${both}`)).text()).toBe('none\n')
+    // Signed with the new key: the handover and the update in one answer; an agent with the new keys gets the update alone.
+    writeFileSync(join(s.dir, 'bin', 'SIGNATURES'), line(lost.key, 'checkd-agent-linux-x86_64', sum, 2001))
+    const update = `update checkd-agent-linux-x86_64 ${sum} 2001 ${signBinary(lost.key, 'checkd-agent-linux-x86_64', sum, 2001)}\n`
+    expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`${handed}${update}`)
+    expect(await (await ask(`have=${old}&signer=${idOf(lost.cert)},${idOf(recovery.cert)}&keys=1`)).text()).toBe(update)
+    // An older handover is not taken again; nor one the signing key signs, or one from the future.
+    for (const text of [signHandover(recovery.key, [stranger.cert, recovery.cert], 1500), signHandover(lost.key, [stranger.cert, recovery.cert], 2500), signHandover(recovery.key, [stranger.cert, recovery.cert], Math.floor(Date.now() / 1000) + 3 * 86400)]) {
+      writeFileSync(join(s.dir, 'bin', 'KEYS'), text)
+      expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(lost.cert), idOf(recovery.cert)])
+    }
+
+    // Lost again: a second handover. Each agent is given the one that leads on from its own keys.
+    const third = selfSigned('third')
+    const keys2 = signHandover(recovery.key, [third.cert, recovery.cert], 3000)
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), keys2)
+    expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(third.cert), idOf(recovery.cert)])
+    writeFileSync(join(s.dir, 'bin', 'SIGNATURES'), line(third.key, 'checkd-agent-linux-x86_64', sum, 3001))
+    const update3 = `update checkd-agent-linux-x86_64 ${sum} 3001 ${signBinary(third.key, 'checkd-agent-linux-x86_64', sum, 3001)}\n`
+    expect(await (await ask(`have=${old}&signer=${both}&keys=1`)).text()).toBe(`${handed}none\n`)
+    expect(await (await ask(`have=${old}&signer=${idOf(lost.cert)},${idOf(recovery.cert)}&keys=1`)).text()).toBe(`keys ${Buffer.from(keys2).toString('hex')}\n${update3}`)
+    const now3 = `${idOf(third.cert)},${idOf(recovery.cert)}`
+    expect(await (await ask(`have=${old}&signer=${now3}&keys=1`)).text()).toBe(update3)
+    // An agent installed now is told how far the keys have come, and is given no handover.
+    const { command: again } = (await (await s.post({ host: 'web1', os: 'linux' })).json()) as { command: string }
+    const fresh = await (await s.app.request(new URL(urlOf(again)).pathname)).text()
+    expect(fresh).toContain('checkd-agent keys at 3000')
+    expect(fresh).toContain(third.cert.trim().split('\n')[1])
+    expect(fresh).not.toContain(signing.cert.trim().split('\n')[1])
+
+    // Offline keys are not replaced by others, or by a key kept here, without being removed first.
+    // A handover back to a key handed over from before is refused.
+    writeFileSync(join(s.dir, 'bin', 'KEYS'), signHandover(recovery.key, [lost.cert, recovery.cert], 4000))
+    expect(((await call('GET', '')).body.signers as { id: string }[]).map((k) => k.id)).toEqual([idOf(third.cert), idOf(recovery.cert)])
+    expect(s.store.auditTail(3).find((a) => a.action === 'agent signing keys refused')?.detail).toContain('hands back')
+    expect((await call('PUT', '/offline', { signing: stranger.cert, recovery: lost.cert })).status).toBe(400)
+    expect((await call('PUT', '/key', { make: true })).status).toBe(400)
+  })
+
+  it('hands a key kept here over to offline keys, for the agents installed with it', async () => {
+    const s = site({ authorized_for_config_edit: ['ops'] })
+    const json = { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }
+    const made = (await (await s.app.request('/api/v1/agent-signing/key', { method: 'PUT', headers: json, body: '{"make":true}' })).json()) as { signer: { id: string } }
+    const here = new X509Certificate((JSON.parse(s.store.pref('', 'agent-signing') ?? '{}') as { cert: string }).cert)
+    const [signing, recovery] = [selfSigned('s'), selfSigned('r')]
+    const moved = (await (await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ signing: signing.cert, recovery: recovery.cert }) })).json()) as Record<string, unknown>
+    expect(moved).toMatchObject({ mode: 'offline' })
+    expect(s.store.pref('', 'agent-signing')).toBe('')
+    expect(s.store.auditTail(3).find((a) => a.action === 'agent signing keys')?.detail).toContain('handed over from the key kept here')
+    writeFileSync(join(s.dir, 'agents', 'web1.token'), 'the-token\n')
+    const answer = await (await s.app.request(`/agent/update/site/web1?arch=x86_64&have=${'0'.repeat(64)}&signer=${made.signer.id}&keys=1`, { headers: { authorization: 'Bearer the-token' } })).text()
+    const [first, rest] = answer.split('\n')
+    const text = Buffer.from(first?.replace(/^keys /, '') ?? '', 'hex').toString()
+    const cut = text.lastIndexOf('signature ')
+    expect(cryptoVerify(null, Buffer.from(text.slice(0, cut)), here.publicKey, Buffer.from(text.slice(cut + 10).trim(), 'hex'))).toBe(true)
+    expect(text).toContain(signing.cert.trim().split('\n')[1])
+    expect(rest).toBe('none')
+  })
+
+  it('tells who may sign when the binaries stay unsigned for three days, once for each build', async () => {
+    const told: string[] = []
+    const pusher = {
+      toUser: async (user: string, m: { title: string }) => (told.push(`push ${user}: ${m.title}`), { sent: 1, gone: 0, failed: 0 }),
+      toContact: async (_b: unknown, user: string) => (told.push(`contact ${user}`), []),
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]['pusher']>
+    const s = site({ authorized_for_config_edit: ['ops'] }, undefined, undefined, undefined, false, { pusher, unsignedEvery: 20 })
+    const json = { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }
+    await s.app.request('/api/v1/agent-signing/offline', { method: 'PUT', headers: json, body: JSON.stringify({ signing: selfSigned('s').cert, recovery: selfSigned('r').cert }) })
+    const wait = () => new Promise((done) => setTimeout(done, 120))
+    await wait()
+    // Not yet three days.
+    expect(told).toEqual([])
+    const kept = JSON.parse(s.store.pref('', 'agent-unsigned') ?? '{}') as { since: number }
+    s.store.setPref('', 'agent-unsigned', JSON.stringify({ ...kept, since: Date.now() - 4 * 86400_000 }))
+    await wait()
+    expect(told).toEqual(['push ops: Agent binaries not signed', 'contact ops'])
+    // Once.
+    await wait()
+    expect(told).toHaveLength(2)
+    expect(s.store.auditTail(5).find((a) => a.action === 'agent binaries not signed')?.detail).toBe('told ops')
   })
 
   it('takes an uploaded certificate with its key, and refuses one that is not', async () => {
