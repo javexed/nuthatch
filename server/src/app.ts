@@ -454,8 +454,44 @@ export function buildApp(deps: Deps): Hono<Env> {
       config_backends: configBackends,
       agent_backends: roles.has('config_edit') && deps.agentBin ? [...(deps.agents?.keys() ?? [])] : [],
       ...assistantFor(identity, roles),
+      ...startOf(identity.user),
     }
     return c.json(answer)
+  })
+
+  // The dashboard a user starts on: their own choice, else the site's
+  // (config_edit sets it), when they may see it; else the overview. And the
+  // last one they opened, for Dashboards in the menu.
+  function startOf(user: string): { start?: { id: number; mine: boolean }; site_start?: number; last_dashboard?: number } {
+    const read = (who: string) => {
+      const id = Number(deps.store.pref(who, 'start') ?? '')
+      return Number.isInteger(id) && id > 0 ? id : undefined
+    }
+    const mine = read(user)
+    const site = read('')
+    const id = [mine, site].find((d) => d !== undefined && deps.store.dashboard(user, d))
+    const last = Number(deps.store.pref(user, 'last-dashboard') ?? '')
+    const seen = Number.isInteger(last) && last > 0 && deps.store.dashboard(user, last) ? last : undefined
+    return { ...(id ? { start: { id, mine: id === mine } } : {}), ...(site ? { site_start: site } : {}), ...(seen ? { last_dashboard: seen } : {}) }
+  }
+
+  app.put('/api/v1/start', async (c) => {
+    const { user, peer } = c.get('identity')
+    if (peer) throw new Forbidden('the start dashboard is chosen at its own site')
+    const { dashboard, everyone } = (await body(c)) as { dashboard?: unknown; everyone?: unknown }
+    if (dashboard !== null && !(Number.isInteger(dashboard) && (dashboard as number) > 0)) throw new Refused('a dashboard, or null')
+    const id = dashboard as number | null
+    const row = id === null ? null : deps.store.dashboard(user, id)
+    if (id !== null && !row) throw new Refused('no such dashboard')
+    if (everyone === true) {
+      if (!(await who(user)).roles.has('config_edit')) throw new Forbidden('the start dashboard for everyone is for the role config_edit')
+      if (row && !row.shared) throw new Refused('a shared dashboard, which everyone may see')
+      deps.store.setPref('', 'start', id === null ? '' : String(id))
+      deps.store.audit(user, '', 'start dashboard', id === null ? 'none for everyone' : `${row?.title ?? id} for everyone`)
+    } else {
+      deps.store.setPref(user, 'start', id === null ? '' : String(id))
+    }
+    return c.json(startOf(user))
   })
 
   app.get('/api/v1/tokens', (c) => c.json(deps.store.tokens(c.get('identity').user)))
@@ -802,8 +838,12 @@ export function buildApp(deps: Deps): Hono<Env> {
   app.get('/api/v1/dashboards', (c) => c.json(deps.store.dashboards(c.get('identity').user).map(fromRow)))
 
   app.get('/api/v1/dashboards/:id', (c) => {
-    const row = deps.store.dashboard(c.get('identity').user, Number(c.req.param('id')))
-    return row ? c.json(fromRow(row)) : c.json({ error: 'no such dashboard' }, 404)
+    const { user } = c.get('identity')
+    const row = deps.store.dashboard(user, Number(c.req.param('id')))
+    if (!row) return c.json({ error: 'no such dashboard' }, 404)
+    // The last one each user opened: where Dashboards in the menu leads.
+    if (deps.store.pref(user, 'last-dashboard') !== String(row.id)) deps.store.setPref(user, 'last-dashboard', String(row.id))
+    return c.json(fromRow(row))
   })
 
   app.post('/api/v1/dashboards', async (c) => {

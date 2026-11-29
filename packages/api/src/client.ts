@@ -201,6 +201,11 @@ export class Client {
     return this.call('DELETE', '/api/v1/agent-signing/key')
   }
 
+  /** The dashboard to start on, the user's own or (config_edit) everyone's; null: none. */
+  setStart(dashboard: number | null, everyone = false): Promise<{ start?: { id: number; mine: boolean }; site_start?: number }> {
+    return this.call('PUT', '/api/v1/start', { dashboard, everyone })
+  }
+
   /** Keys kept away from nuthatch: the certificates of the signing key and the recovery key, PEM. */
   setOfflineSigning(signing: string, recovery: string): Promise<AgentSigning> {
     return this.call('PUT', '/api/v1/agent-signing/offline', { signing, recovery })

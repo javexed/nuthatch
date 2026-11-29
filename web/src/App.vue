@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { type RouteLocationRaw, useRoute, useRouter } from 'vue-router'
 import AssistantPanel from './components/AssistantPanel.vue'
 import BottomBar from './components/BottomBar.vue'
 import ConnectionDot from './components/ConnectionDot.vue'
@@ -62,6 +62,14 @@ async function logout() {
   await router.push({ name: 'login' })
 }
 
+/** Where a page of the menu leads: Dashboards to the dashboard to start
+ * on, else the one opened last, when there is one (the list is a link
+ * away, at the top of it). */
+function linkTo(name: string): RouteLocationRaw {
+  const id = session.session?.start?.id ?? session.session?.last_dashboard
+  return name === 'dashboards' && id ? { name: 'dashboard', params: { id: String(id) } } : { name }
+}
+
 const PAGES = [
   { name: 'overview', label: 'Overview' },
   { name: 'dashboards', label: 'Dashboards' },
@@ -88,7 +96,7 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
   <header v-if="session.session" class="bar">
     <RouterLink to="/" class="name"><img :src="logo" alt="" width="28" height="28" />nuthatch</RouterLink>
     <nav class="pages" aria-label="Pages">
-      <RouterLink v-for="page in PAGES" :key="page.name" :to="{ name: page.name }">{{ page.label }}</RouterLink>
+      <RouterLink v-for="page in PAGES" :key="page.name" :to="linkTo(page.name)">{{ page.label }}</RouterLink>
       <RouterLink v-if="session.session.config_backends.length > 0" :to="{ name: 'config' }">Config</RouterLink>
     </nav>
     <ConnectionDot />
@@ -107,5 +115,5 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
     <RouterView :key="$route.path" />
   </main>
   <AssistantPanel v-if="session.session?.assistant?.ready" />
-  <BottomBar v-if="session.session" :more="MORE" @logout="logout" />
+  <BottomBar v-if="session.session" :more="MORE.map((page) => ({ ...page, to: linkTo(page.name) }))" @logout="logout" />
 </template>
