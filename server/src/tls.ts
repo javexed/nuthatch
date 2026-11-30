@@ -10,12 +10,12 @@
 // name, those configured) is missing: not for an address that came or
 // went (DHCP, a VPN), which would have browsers warn anew each time.
 
-import { X509Certificate, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { X509Certificate, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
-import { der, oid, seq, time } from './signing.ts'
+import { der, oid, serialNumber, seq, time } from './signing.ts'
 
 const DAYS = 825
 const RENEW_DAYS = 30
@@ -48,8 +48,7 @@ function ipBytes(address: string): Buffer {
 /** A new self-signed certificate for `names` (host names and addresses), PEM. */
 export function selfSignedTls(names: string[], now = new Date()): { cert: string; key: string } {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-  const serial = randomBytes(16)
-  serial[0] = (serial[0] ?? 0) & 0x7f
+  const serial = serialNumber()
   const first = names.find((n) => isIP(n) === 0) ?? names[0] ?? 'nuthatch'
   const subject = seq(der(0x31, seq(oid('550403'), der(0x0c, Buffer.from(`nuthatch ${first}`)))))
   const until = new Date(now.getTime() + DAYS * 86400_000)

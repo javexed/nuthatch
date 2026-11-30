@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connect } from 'node:tls'
 import { describe, expect, it } from 'vitest'
+import { serialNumber } from './signing.ts'
 import { fingerprint, keptSelfSigned, machineNames, selfSignedTls } from './tls.ts'
 
 describe('a self-signed certificate for nuthatch’s own HTTPS', () => {
@@ -64,6 +65,14 @@ describe('a self-signed certificate for nuthatch’s own HTTPS', () => {
     // Unreadable: made again.
     writeFileSync(join(dir, 'tls', 'self-signed.crt'), 'not a certificate')
     expect(keptSelfSigned(join(dir, 'tls'), ['localhost'], ['localhost'], now).made).toBe(true)
+  })
+
+  it('has a serial in DER\'s shortest form, whatever the random bytes', () => {
+    for (const first of [0x00, 0x01, 0x7f, 0x80, 0xff]) {
+      const serial = serialNumber(Buffer.from([first, 0x05, ...Array(14).fill(0)]))
+      expect(serial[0]).toBeGreaterThan(0)
+      expect(serial[0]).toBeLessThan(0x80)
+    }
   })
 
   it('names this machine', () => {

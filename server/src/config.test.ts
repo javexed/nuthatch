@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -71,8 +71,10 @@ describe('TLS of its own', () => {
         look()
       })
       const printed = /fingerprint ([0-9A-F:]{95})/.exec(said)?.[1]
+      // Trusted as a browser does once accepted: that certificate alone, for the name configured.
+      const ca = readFileSync(join(home, 'tls', 'self-signed.crt'))
       const served = await new Promise<string>((done, fail) => {
-        const socket = connect({ host: '127.0.0.1', port, servername: 'nuthatch.test', rejectUnauthorized: false }, () => {
+        const socket = connect({ host: '127.0.0.1', port, servername: 'nuthatch.test', ca }, () => {
           done(socket.getPeerCertificate().fingerprint256)
           socket.end()
         })
@@ -82,7 +84,7 @@ describe('TLS of its own', () => {
       const login = (password: string) =>
         new Promise<{ status: number; cookie: string }>((done, fail) => {
           const body = JSON.stringify({ user: 'ann', password })
-          const q = request({ host: '127.0.0.1', port, path: '/api/v1/login', method: 'POST', rejectUnauthorized: false, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'X-Forwarded-For': '203.0.113.9' } }, (a) => {
+          const q = request({ host: '127.0.0.1', port, path: '/api/v1/login', method: 'POST', servername: 'nuthatch.test', ca, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'X-Forwarded-For': '203.0.113.9' } }, (a) => {
             a.resume()
             a.on('end', () => done({ status: a.statusCode ?? 0, cookie: String(a.headers['set-cookie'] ?? '') }))
           })

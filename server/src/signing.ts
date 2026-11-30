@@ -70,13 +70,21 @@ export function time(at: Date): Buffer {
   return at.getUTCFullYear() < 2050 ? der(0x17, Buffer.from(iso.slice(2))) : der(0x18, Buffer.from(iso))
 }
 
+/** A certificate's serial number: positive, and in DER's shortest form.
+ * A first byte of 0 (with the next under 0x80) is a padding strict
+ * parsers refuse ("illegal padding"): one certificate in 512 was. */
+export function serialNumber(random: Buffer = randomBytes(16)): Buffer {
+  const serial = Buffer.from(random)
+  serial[0] = ((serial[0] ?? 0) & 0x7f) | 0x01
+  return serial
+}
+
 const ED25519 = '2b6570'
 
 /** A new Ed25519 key in a self-signed certificate, PEM. */
 export function selfSigned(name: string, now = new Date()): { cert: string; key: string } {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  const serial = randomBytes(16)
-  serial[0] = (serial[0] ?? 0) & 0x7f
+  const serial = serialNumber()
   const subject = seq(der(0x31, seq(oid('550403'), der(0x0c, Buffer.from(name)))))
   const until = new Date(now)
   until.setUTCFullYear(until.getUTCFullYear() + 30)
