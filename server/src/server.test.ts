@@ -621,6 +621,16 @@ describe('dashboards', () => {
     expect(await last(bob)).toBe(shown)
     await ann('DELETE', `/api/v1/dashboards/${shown}`)
     expect(await last(bob)).toBe(undefined)
+    // One a wall turns to is not where they were.
+    await bob('GET', `/api/v1/dashboards/${mine}`)
+    const turned = await make(ann, 'Wall 2', true)
+    await bob('GET', `/api/v1/dashboards/${turned}?seen=0`)
+    expect(await last(bob)).toBe(mine)
+    // Kept as plain text, cleared or not: read back without an error.
+    await bob('PUT', '/api/v1/start', { dashboard: null })
+    const pref = await bob('GET', '/api/v1/prefs/start')
+    expect([pref.status, await pref.json()]).toEqual([200, null])
+    expect(await (await bob('GET', '/api/v1/prefs/last-dashboard')).json()).toBe(mine)
   })
 
   it('have subjects at the top, panels that follow them, and read those kept before subjects', async () => {

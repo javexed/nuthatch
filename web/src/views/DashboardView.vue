@@ -33,7 +33,8 @@ const starting = ref(false)
 const startHere = computed(() => session.session?.start?.mine === true && session.session.start.id === Number(props.id))
 const startAll = computed(() => session.session?.site_start === Number(props.id))
 const mayStartAll = computed(() => !!session.session?.roles.includes('config_edit') && (dashboard.value?.shared === true || startAll.value))
-async function setStart(everyone: boolean) {
+async function setStart(everyone: boolean, event: Event) {
+  const box = event.target as HTMLInputElement
   starting.value = true
   try {
     const on = everyone ? startAll.value : startHere.value
@@ -41,6 +42,8 @@ async function setStart(everyone: boolean) {
     await session.load()
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : 'Server unreachable'
+    // Not changed: the box as it was.
+    box.checked = everyone ? startAll.value : startHere.value
   } finally {
     starting.value = false
   }
@@ -85,10 +88,12 @@ const canUndo = ref(false)
 
 async function load() {
   try {
-    const d = await api.dashboard(Number(props.id))
+    const onWall = route.query.wall !== undefined
+    const d = await api.dashboard(Number(props.id), !onWall)
     dashboard.value = d
-    // Dashboards in the menu leads back here (the server keeps it too).
-    if (session.session) session.session.last_dashboard = d.id
+    // Dashboards in the menu leads back here (the server keeps it too); not
+    // to the one a wall turned to.
+    if (session.session && !onWall) session.session.last_dashboard = d.id
     body.value = { title: d.title, shared: d.shared, range: d.range, ...(d.subjects ? { subjects: d.subjects } : {}), widgets: d.widgets }
     kept.value = lastSeen = JSON.stringify(body.value)
     history.length = 0
@@ -639,8 +644,8 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
         <span class="more">
           <button type="button" class="quiet" aria-label="More" :aria-expanded="menu" @click="menu = !menu">⋯</button>
           <div v-if="menu" class="card more-menu">
-            <label class="check"><input type="checkbox" name="start" :checked="startHere" :disabled="starting" @change="setStart(false)" /> Start here</label>
-            <label v-if="mayStartAll" class="check"><input type="checkbox" name="start-all" :checked="startAll" :disabled="starting" @change="setStart(true)" /> Start here for everyone</label>
+            <label class="check"><input type="checkbox" name="start" :checked="startHere" :disabled="starting" @change="setStart(false, $event)" /> Start here</label>
+            <label v-if="mayStartAll" class="check"><input type="checkbox" name="start-all" :checked="startAll" :disabled="starting" @change="setStart(true, $event)" /> Start here for everyone</label>
             <label v-if="mine" class="check"><input v-model="body.shared" type="checkbox" name="shared" /> Shared</label>
             <button v-if="mayEdit" type="button" class="plain" @click="exportIt">Export</button>
             <button v-if="mine" type="button" class="plain" @click="remove">Delete</button>

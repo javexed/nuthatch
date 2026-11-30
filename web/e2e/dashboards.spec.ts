@@ -395,6 +395,8 @@ test('a dashboard to start on: opened at the address and after logging in, the o
     await expect(page).toHaveURL(new RegExp(`/dashboard/${made.id}$`))
     await page.getByRole('navigation', { name: 'Where this is' }).getByRole('link', { name: 'Dashboards' }).click()
     await expect(page).toHaveURL(/\/dashboards$/)
+    // On the list, Dashboards in the menu is still the page one is on.
+    await expect(page.locator('.bar .pages a', { hasText: 'Dashboards' })).toHaveClass(/router-link-active/)
     // Opened afresh, after logging in, it opens there too.
     await page.context().clearCookies()
     await page.goto('/')

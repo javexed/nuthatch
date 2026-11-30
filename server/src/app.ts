@@ -519,7 +519,14 @@ export function buildApp(deps: Deps): Hono<Env> {
 
   app.get('/api/v1/prefs/:key', (c) => {
     const text = deps.store.pref(c.get('identity').user, c.req.param('key'))
-    return c.json(text === null ? null : JSON.parse(text))
+    // Some are kept as plain text (the start dashboard, the last one opened).
+    let value: unknown = null
+    try {
+      value = text === null || text === '' ? null : JSON.parse(text)
+    } catch {
+      value = text
+    }
+    return c.json(value)
   })
 
   app.put('/api/v1/prefs/:key', async (c) => {
@@ -841,8 +848,9 @@ export function buildApp(deps: Deps): Hono<Env> {
     const { user } = c.get('identity')
     const row = deps.store.dashboard(user, Number(c.req.param('id')))
     if (!row) return c.json({ error: 'no such dashboard' }, 404)
-    // The last one each user opened: where Dashboards in the menu leads.
-    if (deps.store.pref(user, 'last-dashboard') !== String(row.id)) deps.store.setPref(user, 'last-dashboard', String(row.id))
+    // The last one each user opened: where Dashboards in the menu leads. Not
+    // one a wall turns to (seen=0): that is the wall's, not where they were.
+    if (c.req.query('seen') !== '0' && deps.store.pref(user, 'last-dashboard') !== String(row.id)) deps.store.setPref(user, 'last-dashboard', String(row.id))
     return c.json(fromRow(row))
   })
 
