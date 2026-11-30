@@ -316,8 +316,11 @@ Encrypt, `tailscale serve`, or the self-signed certificate installed on
 the phone as trusted.
 
 With `[tls]`, the session's cookie is `Secure`, and `X-Forwarded-For` is
-not believed (nobody stands in front; set `behind_proxy = true` too if a
-proxy does).
+not believed on its own TLS (nobody stands in front). Agents' install and
+join commands check nuthatch's certificate against the system's
+authorities, so with a self-signed one give agents their own listener,
+whose certificate they check by its pin (`[agents] listen`,
+[agents](agents.md)).
 
 ## A proxy in front
 

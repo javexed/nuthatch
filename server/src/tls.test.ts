@@ -55,6 +55,12 @@ describe('a self-signed certificate for nuthatch’s own HTTPS', () => {
     // Thirty days before its end: made again.
     const late = new Date(now.getTime() + 800 * 86400_000)
     expect(keptSelfSigned(join(dir, 'tls'), ['localhost', 'box'], ['localhost', 'box'], late).made).toBe(true)
+    // An IPv6 address or capitals in what it must have: still the same one.
+    const v6 = keptSelfSigned(join(dir, 'v6'), ['localhost', 'Box', 'fd00::1'], ['localhost', 'Box', 'fd00::1', ''], now)
+    expect(keptSelfSigned(join(dir, 'v6'), ['localhost', 'box', 'fd00::1'], ['localhost', 'box', 'FD00:0:0:0:0:0:0:1'], now)).toMatchObject({ made: false, cert: v6.cert })
+    // A key from another writing (one cut short): made again, not served.
+    writeFileSync(join(dir, 'v6', 'self-signed.key'), selfSignedTls(['x']).key)
+    expect(keptSelfSigned(join(dir, 'v6'), ['localhost'], ['localhost'], now).made).toBe(true)
     // Unreadable: made again.
     writeFileSync(join(dir, 'tls', 'self-signed.crt'), 'not a certificate')
     expect(keptSelfSigned(join(dir, 'tls'), ['localhost'], ['localhost'], now).made).toBe(true)

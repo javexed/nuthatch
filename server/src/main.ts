@@ -408,7 +408,12 @@ function main(): void {
   const ready = () => console.error(`nuthatch ${VERSION} listening at ${socketPath === undefined ? `${scheme}://${listen}` : listen}`)
   let server: ReturnType<typeof createAdaptorServer>
   if (socketPath === undefined && tlsConfig) {
-    let held = tlsMaterial()
+    let held: { cert: string; key: string; made?: boolean }
+    try {
+      held = tlsMaterial()
+    } catch (err) {
+      fail(`[tls]: ${err instanceof Error ? err.message : String(err)}`)
+    }
     if (held.made) console.error(`tls: a new self-signed certificate in ${tlsDir}`)
     if ('selfSigned' in tlsConfig) console.error(`tls: self-signed, SHA-256 fingerprint ${fingerprint(held.cert)} (the one a browser should show)`)
     const https = serve({ fetch: app.fetch, hostname, port, createServer: createHttpsServer, serverOptions: { cert: held.cert, key: held.key } }, ready)

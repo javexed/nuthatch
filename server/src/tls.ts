@@ -10,8 +10,8 @@
 // name, those configured) is missing: not for an address that came or
 // went (DHCP, a VPN), which would have browsers warn anew each time.
 
-import { X509Certificate, createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { X509Certificate, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
@@ -85,14 +85,34 @@ export function fingerprint(certPem: string): string {
   return new X509Certificate(certPem).fingerprint256
 }
 
-/** The names a certificate is for. */
+/** A name as compared: an address by its bytes (Node writes IPv6 out in
+ * full, in capitals), a host name in small letters. */
+function same(name: string): string {
+  return isIP(name) ? `ip:${ipBytes(name).toString('hex')}` : `dns:${name.toLowerCase()}`
+}
+
+/** The names a certificate is for, as compared. */
 function namesOf(x509: X509Certificate): Set<string> {
   return new Set(
     (x509.subjectAltName ?? '')
       .split(', ')
       .map((entry) => entry.replace(/^(DNS|IP Address):/, ''))
-      .filter(Boolean),
+      .filter(Boolean)
+      .map(same),
   )
+}
+
+/** Whether a key is the certificate's. */
+function matches(cert: X509Certificate, keyPem: string): boolean {
+  const spki = (k: ReturnType<typeof createPublicKey>) => k.export({ type: 'spki', format: 'der' })
+  return spki(createPublicKey(createPrivateKey(keyPem))).equals(spki(cert.publicKey))
+}
+
+/** A file written whole or not at all: to a temporary name, then moved. */
+function writeWhole(file: string, text: string, mode: number): void {
+  const temporary = `${file}.${process.pid}.tmp`
+  writeFileSync(temporary, text, { mode })
+  renameSync(temporary, file)
 }
 
 /**
@@ -110,16 +130,16 @@ export function keptSelfSigned(dir: string, names: string[], required: string[] 
       const x509 = new X509Certificate(cert)
       const left = Date.parse(x509.validTo) - now.getTime()
       const has = namesOf(x509)
-      if (left > RENEW_DAYS * 86400_000 && required.every((n) => has.has(n))) return { cert, key, made: false }
+      // A key and certificate of two writings (one cut short) are made again.
+      if (left > RENEW_DAYS * 86400_000 && required.filter(Boolean).every((n) => has.has(same(n))) && matches(x509, key)) return { cert, key, made: false }
     } catch {
       // Unreadable: made again.
     }
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const made = selfSignedTls(names, now)
-  writeFileSync(keyFile, made.key, { mode: 0o600 })
-  chmodSync(keyFile, 0o600)
-  writeFileSync(certFile, made.cert)
+  const made = selfSignedTls(names.filter(Boolean), now)
+  writeWhole(keyFile, made.key, 0o600)
+  writeWhole(certFile, made.cert, 0o644)
   return { ...made, made: true }
 }
 

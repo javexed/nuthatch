@@ -16,8 +16,9 @@ import type { Htpasswd, Limiter } from './auth.ts'
 import { type Assistant, type Reader, conversation, failure } from './assistant.ts'
 import { mcp } from './mcp.ts'
 import { ModelError } from './models.ts'
-import { type Agents, InstallCodes, type Pin, type Served, agentName, binaries, binariesVersion, binaryFor, engineOf, installCommand, linuxScript, sshCommand, windowsScript } from './agents.ts'
+import { type Agents, type Install, InstallCodes, type Pin, type Served, agentName, binaries, binariesVersion, binaryFor, engineOf, installCommand, linuxScript, sshCommand, windowsScript } from './agents.ts'
 import { AgentSigning, selfSigned, uploaded } from './signing.ts'
+import { Joins, joinScript } from './joins.ts'
 import { nearestFirst, networksOf, probeCommand, readProbe, ufwGaps } from './reach.ts'
 import { hostKeys, runOver, sshAddress, sshUser } from './ssh.ts'
 import type { Backend } from './backend.ts'
@@ -265,6 +266,8 @@ export function buildApp(deps: Deps): Hono<Env> {
 
   // No request needs more; a larger one is not read at all.
   app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: 'the body is larger than 1 MB' }, 413) }))
+  // A machine asking to join says its name and system: a few words.
+  app.use('/agent/join/*', bodyLimit({ maxSize: 4096, onError: (c) => c.text('too long\n', 413) }))
 
   async function body(c: Context): Promise<Record<string, unknown>> {
     const parsed: unknown = await c.req.json()
@@ -306,7 +309,9 @@ export function buildApp(deps: Deps): Hono<Env> {
     // out. The client is then the last address the proxy wrote into
     // X-Forwarded-For, and without one failures count by user only.
     let client: string | undefined = address
-    if (deps.behindProxy ?? deps.cookieSecure) {
+    // On nuthatch's own TLS nobody stands between: no proxy's header.
+    const direct = (c.env as { incoming?: { socket?: { encrypted?: boolean } } } | undefined)?.incoming?.socket?.encrypted === true
+    if ((deps.behindProxy ?? deps.cookieSecure) && !direct) {
       const last = (c.req.header('X-Forwarded-For') ?? '').split(',').pop()?.trim() ?? ''
       client = /^[0-9A-Fa-f:.]{2,45}$/.test(last) ? last : undefined
       if (client !== undefined) address = client
@@ -1270,6 +1275,7 @@ export function buildApp(deps: Deps): Hono<Env> {
 
   // Agents: for the role config_edit, on this site's own backends.
   const codes = new InstallCodes()
+  const joins = new Joins(deps.store)
   /** Installs over SSH under way or just done, by id: in memory, an hour. */
   interface Job {
     owner: string
@@ -1521,6 +1527,77 @@ export function buildApp(deps: Deps): Hono<Env> {
     return { install, until, url: `${plan.base}/agent/install/${code}` }
   }
 
+  // Join codes, and the machines waiting to join by them: for config_edit.
+  app.get('/api/v1/agents/:backend/joins', async (c) => {
+    const { agents } = await agentsOf(c)
+    return c.json({ codes: joins.list(agents.backend.name), waiting: joins.waitingFor(agents.backend.name) })
+  })
+  app.post('/api/v1/agents/:backend/joins', async (c) => {
+    const { agents, user } = await agentsOf(c)
+    const sent = await body(c)
+    // Where machines reach nuthatch: as for an install command.
+    const plan = planOf(c, agents, { host: 'join', os: 'linux', ...(typeof sent.address === 'string' ? { address: sent.address } : {}) })
+    const hours = sent.hours === undefined ? 24 : sent.hours
+    const uses = sent.uses === undefined ? 1 : sent.uses
+    const { code, join } = joins.make(agents.backend.name, user, hours as number, uses as number, { base: plan.base, address: plan.at, ...(plan.pin ? { pin: plan.pin } : {}) })
+    deps.store.audit(user, agents.backend.name, 'agent join code', `made ${join.id}, ${join.uses} use${join.uses === 1 ? '' : 's'}, until ${new Date(join.until).toISOString()}`)
+    const url = `${plan.base}/agent/join/${code}`
+    return c.json({ id: join.id, until: join.until, uses: join.uses, command: installCommand({ os: 'linux', ...(plan.pin ? { pin: plan.pin } : {}) }, url) })
+  })
+  app.delete('/api/v1/agents/:backend/joins/:id', async (c) => {
+    const { agents, user } = await agentsOf(c)
+    if (!joins.revoke(agents.backend.name, c.req.param('id'))) throw new Refused('no such join code')
+    deps.store.audit(user, agents.backend.name, 'agent join code', `taken back ${c.req.param('id')}`)
+    return c.json({ codes: joins.list(agents.backend.name), waiting: joins.waitingFor(agents.backend.name) })
+  })
+  app.post('/api/v1/agents/:backend/joins/waiting/:id', async (c) => {
+    const { agents, user } = await agentsOf(c)
+    const backend = agents.backend.name
+    const w = joins.get(backend, c.req.param('id'))
+    if (!w) throw new Refused('no such machine waits')
+    const sent = await body(c)
+    if (sent.approve !== true) {
+      joins.settle(w, 'refused')
+      deps.store.audit(user, backend, 'agent join refused', `${w.name} from ${w.from}`)
+      return c.json({ codes: joins.list(backend), waiting: joins.waitingFor(backend) })
+    }
+    const host = sent.host === undefined ? w.name : sent.host
+    if (!agentName(host)) throw new Refused('a host name of letters, digits, ., - and _')
+    if (agents.hosts().includes(host)) throw new Refused(`${host} has an agent already`)
+    // An install made and not connected yet would lose its token to this one.
+    if (agents.pending(host)) throw new Refused(`${host} has an agent being installed: remove it first`)
+    // Not approved twice while this one goes on.
+    w.settling = true
+    try {
+      // The host in the engine's config: there already, or added here. One
+      // there already gets its checks from this machine: approved again, and
+      // knowingly, only.
+      const found = await agents.backend.query(`GET hosts\nColumns: name address\nFilter: name = ${host}`)
+      const known = found.length > 0
+      if (known && sent.existing !== true) throw new Refused(`${host} is in the engine already, at ${String(found[0]?.[1] ?? '')}: approve again to have its checks run by this machine`)
+      if (!known) {
+        const admin = deps.config?.get(backend)
+        if (!admin) throw new Refused(`the engine has no host ${host}, and nuthatch does not keep its config: add the host there first`)
+        if (!(await who(user)).roles.has('config_edit')) throw new Forbidden('adding a host needs the role config_edit')
+        const state = await admin.state()
+        const use = state.templates?.host[0]
+        if (!use) throw new Refused('the engine has no host template to build the host on')
+        const address = sent.address === undefined ? w.from : sent.address
+        if (typeof address !== 'string' || !/^[A-Za-z0-9.:-]{1,253}$/.test(address)) throw new Refused('an address')
+        await admin.change(state.revision, { kind: 'put', host: { name: host, address, use, hostgroups: [], contacts: [], contact_groups: [], services: [] } } as never, false)
+        deps.store.audit(user, backend, 'config', `put ${host} (joined)`)
+      }
+      const plan = { host, os: 'linux' as const, nrpe: sent.nrpe === true, plugins: sent.plugins === true, base: w.base, at: w.address, pin: w.pin ? deps.agentListen?.pin : undefined }
+      const { install } = await issue(agents, plan)
+      joins.settle(w, { script: scriptFor(agents, install) })
+      deps.store.audit(user, backend, 'agent join approved', `${w.name} from ${w.from} as ${host}${known ? ' (in the engine already)' : ''}`)
+      return c.json({ codes: joins.list(backend), waiting: joins.waitingFor(backend) })
+    } finally {
+      // Refused or failed on the way: it waits again.
+      if (w.answer === undefined) w.settling = false
+    }
+  })
+
   app.post('/api/v1/agents/:backend', async (c) => {
     const { agents, user } = await agentsOf(c)
     const plan = planOf(c, agents, await body(c))
@@ -1651,19 +1728,51 @@ export function buildApp(deps: Deps): Hono<Env> {
 
   // What a monitored host fetches: its install script, once, by its code;
   // and the agent binaries, which hold nothing secret.
+  /** The install script of an install, with the binaries served now. */
+  function scriptFor(agents: Agents, install: Install): string {
+    const { sums, signed } = servedSums()
+    const certs = signing.certs()
+    const signer = certs && signed ? { cert: certs, times: new Map([...signed].map(([file, s]) => [file, s.time])) } : undefined
+    const facts = { install, settings: agents.settings, ca: agents.ca(), sums, ...(signer ? { signer } : {}) }
+    return install.os === 'linux' ? linuxScript(facts) : windowsScript(facts)
+  }
+
   app.get('/agent/install/:code', (c) => {
     // A look ahead (HEAD, a link preview) does not use the code up.
     if (c.req.method === 'HEAD') return c.body(null, 200)
     const install = codes.take(c.req.param('code'))
     const agents = install && deps.agents?.get(install.backend)
     if (!install || !agents || !deps.agentBin) return c.text('This install code is used or has expired. Make a new one in nuthatch.\n', 404)
-    const { sums, signed } = servedSums()
-    const certs = signing.certs()
-    const signer = certs && signed ? { cert: certs, times: new Map([...signed].map(([file, s]) => [file, s.time])) } : undefined
-    const facts = { install, settings: agents.settings, ca: agents.ca(), sums, ...(signer ? { signer } : {}) }
     deps.store.audit('', install.backend, 'agent install fetched', `${install.host} from ${address(c)}`)
     agents.noteFetched(install.host)
-    return c.text(install.os === 'linux' ? linuxScript(facts) : windowsScript(facts), 200, { 'Cache-Control': 'no-store' })
+    return c.text(scriptFor(agents, install), 200, { 'Cache-Control': 'no-store' })
+  })
+
+  // Machines that ask to join with a join code (joins.ts): the script that
+  // asks, the asking, and the answer when someone has given it.
+  app.get('/agent/join/:code', (c) => {
+    if (c.req.method === 'HEAD') return c.body(null, 200)
+    const join = joins.find(c.req.param('code'))
+    if (!join) return c.text('This join code is not in force. Make a new one in nuthatch.\n', 404)
+    // The listener's pin as it is now: a renewed certificate changes it.
+    return c.text(joinScript(join.base, c.req.param('code'), join.pin ? deps.agentListen?.pin : undefined), 200, { 'Cache-Control': 'no-store' })
+  })
+  app.post('/agent/join/:code', async (c) => {
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>)
+    try {
+      const { ticket, join, name } = joins.ask(c.req.param('code'), form as Record<string, unknown>, address(c))
+      deps.store.audit('', join.backend, 'agent join asked', `${name} from ${address(c)}`)
+      return c.text(ticket, 200, { 'Cache-Control': 'no-store' })
+    } catch (err) {
+      return c.text(`${err instanceof Error ? err.message : String(err)}\n`, 404)
+    }
+  })
+  app.get('/agent/join/wait/:ticket', (c) => {
+    const answer = joins.answer(c.req.param('ticket'))
+    if (answer === 'waiting') return c.text('waiting\n', 202, { 'Cache-Control': 'no-store' })
+    if (answer === 'refused') return c.text('refused\n', 403)
+    if (answer === 'gone' || answer === undefined) return c.text('not waited for\n', 404)
+    return c.text(answer.script, 200, { 'Cache-Control': 'no-store' })
   })
 
   // A host's agent asks whether it is to be replaced: with the host's
@@ -1753,7 +1862,9 @@ export function hostsOnly(fetch: (request: Request, env?: unknown) => Response |
   return (request: Request, env?: unknown): Response | Promise<Response> => {
     const { pathname } = new URL(request.url)
     const wanted =
-      (request.method === 'GET' || request.method === 'HEAD') && (/^\/agent\/(install|bin)\/[A-Za-z0-9._-]+$/.test(pathname) || /^\/agent\/update\/[A-Za-z0-9._%-]+\/[A-Za-z0-9._-]+$/.test(pathname))
+      ((request.method === 'GET' || request.method === 'HEAD') &&
+        (/^\/agent\/(install|bin|join)\/[A-Za-z0-9._-]+$/.test(pathname) || /^\/agent\/join\/wait\/[A-Za-z0-9_-]+$/.test(pathname) || /^\/agent\/update\/[A-Za-z0-9._%-]+\/[A-Za-z0-9._-]+$/.test(pathname))) ||
+      (request.method === 'POST' && /^\/agent\/join\/[A-Za-z0-9_-]+$/.test(pathname))
     return wanted ? fetch(request, env) : new Response('not found\n', { status: 404 })
   }
 }

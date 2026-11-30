@@ -611,6 +611,12 @@ export interface AgentInstall {
   command: string
 }
 
+/** Join codes in force, and the machines waiting to join (config_edit). */
+export interface Joins {
+  codes: { id: string; backend: string; base: string; address: string; made: number; by: string; until: number; uses: number; used: number }[]
+  waiting: { id: string; backend: string; name: string; os: string; arch: string; from: string; at: number }[]
+}
+
 /** A key that signs agent binaries, as its certificate says. */
 export interface AgentSigner {
   subject: string

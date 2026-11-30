@@ -9,6 +9,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AddHost from '../components/AddHost.vue'
 import AgentSigningCard from '../components/AgentSigningCard.vue'
+import JoinCard from '../components/JoinCard.vue'
 import AssistantSettings from '../components/AssistantSettings.vue'
 import McpSettings from '../components/McpSettings.vue'
 import ContactForm from '../components/ContactForm.vue'
@@ -428,6 +429,7 @@ async function remove(host: ManagedHost) {
           <p :class="channels(delivery) ? 'by' : 'none'">{{ channels(delivery) || 'None' }}</p>
         </section>
 
+        <JoinCard v-if="hasAgents" :backend="backend" />
         <AgentSigningCard v-if="hasAgents" />
         <AssistantSettings v-if="session.session?.assistant?.set_key" />
         <McpSettings v-if="session.session?.roles.includes('config_edit')" />

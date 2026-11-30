@@ -114,11 +114,16 @@ export function pinOf(pem: string): Pin {
   }
 }
 
+/** curl's options for reaching nuthatch at `url`: HTTPS only, and its own
+ * certificate checked by its pin when it has one (joins.ts uses them too). */
+export function curlTls(pin: Pin | undefined, url: string): string {
+  return url.startsWith('https://') ? ` --proto '=https'${pin ? ` -k --pinnedpubkey 'sha256//${pin.key}'` : ''}` : ''
+}
+
 /** The curl that fetches a Linux host's script. */
 function fetchScript(pin: Pin | undefined, url: string): string {
-  const tls = url.startsWith('https://') ? ` --proto '=https'${pin ? ` -k --pinnedpubkey 'sha256//${pin.key}'` : ''}` : ''
   // Unreachable (a firewall, a wrong address): curl says so within seconds.
-  return `curl -fsSL --connect-timeout 10${tls} '${url}'`
+  return `curl -fsSL --connect-timeout 10${curlTls(pin, url)} '${url}'`
 }
 
 /** The command a host runs, as root or Administrator. */
@@ -301,6 +306,11 @@ export class Agents {
   /** Hosts whose agent is in use, with a `.token`. */
   hosts(): string[] {
     return this.files('.token')
+  }
+
+  /** Whether a host has an install made and not yet connected (`.new`). */
+  pending(host: string): boolean {
+    return this.files('.new').includes(host)
   }
 
   /** `keys`: the ids of the keys that sign the binaries, when they are. */
