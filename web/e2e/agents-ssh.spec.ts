@@ -239,7 +239,9 @@ test('an agent installed with a signing key takes only binaries it signed later,
     const bin = '/var/lib/checkd-agent/bin/checkd-agent'
     expect(inTarget('cat', '/etc/systemd/system/checkd-agent.service')).toContain('--update-signer /etc/checkd-agent/signer.crt')
     expect(inTarget('cat', `${bin}.signed`).trim()).toBe(String(first))
-    const journal = () => inTarget('journalctl', '-u', 'checkd-agent', '--no-pager', '-n', '30')
+    // Its log from now on only: the target keeps the lines of runs before.
+    const since = inTarget('date', '+%s').trim()
+    const journal = () => inTarget('journalctl', '-u', 'checkd-agent', '--no-pager', '--since', `@${since}`)
 
     // Another binary than it is served, and the one served signed no later
     // than its own: refused.
@@ -377,9 +379,11 @@ test('keys kept away from nuthatch: an agent pins both, and follows a handover f
     const exe = '/var/lib/checkd-agent/bin/checkd-agent'
     const have = () => inTarget('sha256sum', exe).split(' ')[0]
     const served = readFileSync(join(bin, 'SHA256SUMS'), 'utf8').match(/^([0-9a-f]{64}) +checkd-agent-linux-x86_64$/m)?.[1]
+    // Its log from now on only: the target keeps the lines of runs before.
+    const since = inTarget('date', '+%s').trim()
     inTarget('sh', '-c', `cp ${exe} /tmp/older && printf x >> /tmp/older && install -o checkd-agent -m 755 /tmp/older ${exe} && systemctl restart checkd-agent`)
     expect((await page.request.post('/api/v1/agents/checkd/lab2/update', { headers, data: {} })).status()).toBe(200)
-    const journal = () => inTarget('journalctl', '-u', 'checkd-agent', '--no-pager', '-n', '40')
+    const journal = () => inTarget('journalctl', '-u', 'checkd-agent', '--no-pager', '--since', `@${since}`)
     await expect.poll(journal, { timeout: 150_000, intervals: [5000] }).toContain('took the keys handed over')
     await expect.poll(have, { timeout: 150_000, intervals: [5000] }).toBe(served)
     expect(inTarget('sh', '-c', `wc -l < ${exe}.keys`).trim()).toBe('1')

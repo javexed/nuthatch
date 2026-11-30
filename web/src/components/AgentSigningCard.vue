@@ -53,7 +53,7 @@ function remove() {
   void run(() => (state.value?.mode === 'offline' ? api.removeOfflineSigning() : api.removeAgentSigningKey()))
 }
 function useOffline() {
-  if (state.value?.signer && !confirm('The key kept here is handed over to these keys and removed.')) return
+  if (state.value?.signer && !confirm('nuthatch’s own key hands its agents over to these keys, so that they follow, and is then deleted.')) return
   void run(() => api.setOfflineSigning(signingCert.value, recoveryCert.value))
 }
 const fields = { cert, key, signingCert, recoveryCert }
@@ -97,6 +97,14 @@ const held = computed(() => !!state.value?.signer || state.value?.mode === 'offl
           <button type="button" :disabled="busy" @click="make">Make a key</button>
         </div>
       </template>
+      <dl v-if="(!held || choosing) && !uploading && !offline" class="ways" aria-label="Ways to sign">
+        <dt>Offline keys</dt>
+        <dd>Safest. Two keys made with <code>checkd sign --new-keys</code> and kept in your password manager; nuthatch is given their certificates only, so whoever breaks into it cannot sign agents. Each build is signed with <code>checkd sign</code>.</dd>
+        <dt>Make a key</dt>
+        <dd>Simplest. nuthatch makes and keeps a key, and signs each build when you press Sign. Whoever can read nuthatch's store can sign agents too.</dd>
+        <dt>Upload</dt>
+        <dd>A certificate and its private key you already have, from your own certificate authority; nuthatch keeps the key, as with Make a key.</dd>
+      </dl>
       <ul v-else-if="state.mode === 'offline'" class="managed in-card" aria-label="Offline keys">
         <li v-for="(s, i) in state.signers ?? []" :key="s.id">
           <div>
@@ -104,13 +112,13 @@ const held = computed(() => !!state.value?.signer || state.value?.mode === 'offl
           </div>
         </li>
       </ul>
-      <p v-else-if="!uploading && !offline" class="none">None</p>
       <template v-if="held">
         <p v-if="state.keys_at" class="by">Keys handed over · {{ day(state.keys_at) }}</p>
         <p v-if="state.current && state.signed" class="by">Signed{{ state.signed.version ? ` ${state.signed.version}` : '' }} · {{ day(state.signed.at) }}</p>
         <p v-else-if="state.unsigned.length > 0" class="warning-text">Not signed: {{ state.unsigned.join(', ') }}</p>
       </template>
       <form v-if="offline" class="fields" aria-label="Offline keys" @submit.prevent="useOffline">
+        <p class="by wide"><code>signing.crt</code> and <code>recovery.crt</code>, from <code>checkd sign --new-keys &lt;dir&gt;</code>.</p>
         <label>
           Signing key certificate
           <textarea v-model="signingCert" name="offline-signing" rows="4" required spellcheck="false"></textarea>
@@ -145,6 +153,17 @@ const held = computed(() => !!state.value?.signer || state.value?.mode === 'offl
 </template>
 
 <style scoped>
+.agent-signing .ways {
+  margin: 0.25rem 0 0;
+}
+.agent-signing .ways dt {
+  font-weight: 600;
+  margin-top: 0.5rem;
+}
+.agent-signing .ways dd {
+  margin: 0.1rem 0 0;
+  color: var(--muted, inherit);
+}
 .agent-signing form.fields {
   grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
 }
