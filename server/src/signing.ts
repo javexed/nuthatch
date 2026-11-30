@@ -56,16 +56,16 @@ export function signBinary(keyPem: string, file: string, sum: string, time: numb
   return sign(hashOf(key), Buffer.from(statement(file, sum, time)), key).toString('hex')
 }
 
-// DER, as far as a self-signed certificate needs.
-function der(tag: number, ...parts: Buffer[]): Buffer {
+// DER, as far as a self-signed certificate needs (tls.ts makes one too).
+export function der(tag: number, ...parts: Buffer[]): Buffer {
   const body = Buffer.concat(parts)
   const n = body.length
   const length = n < 0x80 ? Buffer.from([n]) : n < 0x100 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff])
   return Buffer.concat([Buffer.from([tag]), length, body])
 }
-const seq = (...parts: Buffer[]) => der(0x30, ...parts)
-const oid = (hex: string) => der(0x06, Buffer.from(hex, 'hex'))
-function time(at: Date): Buffer {
+export const seq = (...parts: Buffer[]) => der(0x30, ...parts)
+export const oid = (hex: string) => der(0x06, Buffer.from(hex, 'hex'))
+export function time(at: Date): Buffer {
   const iso = at.toISOString().replace(/[-:T]/g, '').slice(0, 14) + 'Z'
   return at.getUTCFullYear() < 2050 ? der(0x17, Buffer.from(iso.slice(2))) : der(0x18, Buffer.from(iso))
 }

@@ -79,8 +79,14 @@ export interface Deps {
   /** How often (ms) to look whether agent binaries have gone unsigned too
    * long; not at all without it. */
   unsignedEvery?: number
-  /** Mark the session's cookie `Secure`: a proxy in front does TLS. */
+  /** Mark the session's cookie `Secure`: a proxy in front does TLS, or
+   * nuthatch itself ([tls]). */
   cookieSecure: boolean
+  /** A proxy in front: the client is the last address of its
+   * X-Forwarded-For. Left out, as cookieSecure says (before [tls], only a
+   * proxy did TLS); with nuthatch's own TLS nobody is in front, and the
+   * header, which anyone may send, is not believed. */
+  behindProxy?: boolean
   /** The built interface. */
   webRoot?: string
   /** By backend: the config that can be changed here. */
@@ -300,7 +306,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     // out. The client is then the last address the proxy wrote into
     // X-Forwarded-For, and without one failures count by user only.
     let client: string | undefined = address
-    if (deps.cookieSecure) {
+    if (deps.behindProxy ?? deps.cookieSecure) {
       const last = (c.req.header('X-Forwarded-For') ?? '').split(',').pop()?.trim() ?? ''
       client = /^[0-9A-Fa-f:.]{2,45}$/.test(last) ? last : undefined
       if (client !== undefined) address = client
@@ -1304,7 +1310,7 @@ export function buildApp(deps: Deps): Hono<Env> {
   function address(c: Context<Env>): string {
     // On nuthatch's own TLS listener nobody stands between: no proxy's header.
     const direct = (c.env as { incoming?: { socket?: { encrypted?: boolean } } } | undefined)?.incoming?.socket?.encrypted === true
-    if (deps.cookieSecure && !direct) {
+    if ((deps.behindProxy ?? deps.cookieSecure) && !direct) {
       const last = (c.req.header('X-Forwarded-For') ?? '').split(',').pop()?.trim() ?? ''
       if (/^[0-9A-Fa-f:.]{2,45}$/.test(last)) return last
     }

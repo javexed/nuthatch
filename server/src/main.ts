@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { createServer as createHttpsServer } from 'node:https'
 import { isIP } from 'node:net'
-import { join, resolve } from 'node:path'
+import { hostname as osHostname } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { createAdaptorServer, serve } from '@hono/node-server'
 import { parse } from 'smol-toml'
 import { type Peer, VERSION, buildApp, hostsOnly, userName } from './app.ts'
@@ -29,9 +30,10 @@ import { Graphs } from './graphs.ts'
 import { Pusher } from './push.ts'
 import { RemoteSite } from './remote.ts'
 import { Store } from './store.ts'
+import { certId, fingerprint, keptSelfSigned, machineNames } from './tls.ts'
 
 const USAGE = 'usage: nuthatch <config file>\n\nSee README.md for the config file.'
-const KEYS = ['agents', 'listen', 'web_root', 'store', 'htpasswd', 'dev_user', 'behind_proxy', 'tailscale', 'notifications', 'graphs', 'assistant', 'roles', 'backend', 'peer', 'app_origins']
+const KEYS = ['agents', 'listen', 'web_root', 'store', 'htpasswd', 'dev_user', 'behind_proxy', 'tls', 'tailscale', 'notifications', 'graphs', 'assistant', 'roles', 'backend', 'peer', 'app_origins']
 
 function fail(message: string): never {
   console.error(message)
@@ -89,10 +91,27 @@ function main(): void {
   if (socketPath === undefined && (at < 0 || isIP(hostname) === 0 || !Number.isInteger(port))) fail(`listen: '${listen}' is not address:port or unix:<path>`)
   const local = socketPath !== undefined || hostname === '::1' || hostname.startsWith('127.')
   const behindProxy = flag('behind_proxy', config.behind_proxy)
-  if (!local && !behindProxy) {
+  // HTTPS of its own: a certificate and key given, or one it makes.
+  let tlsConfig: { cert: string; key: string } | { selfSigned: true; names: string[] } | undefined
+  if (config.tls !== undefined) {
+    const t = table('[tls]', config.tls, ['cert', 'key', 'self_signed', 'names'])
+    const self = flag('[tls] self_signed', t.self_signed)
+    const names = t.names ?? []
+    if (!Array.isArray(names) || names.some((n) => typeof n !== 'string' || !/^[A-Za-z0-9.:-]{1,253}$/.test(n))) fail('[tls] names is a list of host names and addresses')
+    if (socketPath !== undefined) fail('[tls] is for listen = "address:port"; on a socket, the proxy in front does TLS')
+    if (self) {
+      if (t.cert !== undefined || t.key !== undefined) fail('[tls]: self_signed = true, or cert and key, not both')
+      tlsConfig = { selfSigned: true, names: names as string[] }
+    } else {
+      if (typeof t.cert !== 'string' || typeof t.key !== 'string') fail('[tls]: cert and key (the files of a certificate and its key, PEM), or self_signed = true')
+      if (names.length > 0) fail('[tls] names is for self_signed: a certificate given names itself')
+      tlsConfig = { cert: t.cert, key: t.key }
+    }
+  }
+  if (!local && !behindProxy && !tlsConfig) {
     fail(
       `listen = ${listen} reaches beyond this machine, and nuthatch speaks plain HTTP: passwords would cross the network in the clear. ` +
-        'Listen on 127.0.0.1 behind a proxy that does TLS, and set behind_proxy = true',
+        'Listen on 127.0.0.1 behind a proxy that does TLS, and set behind_proxy = true; or give nuthatch TLS of its own ([tls])',
     )
   }
 
@@ -358,7 +377,8 @@ function main(): void {
     htpasswd,
     devUser,
     tailscaleUsers,
-    cookieSecure: behindProxy,
+    cookieSecure: behindProxy || tlsConfig !== undefined,
+    behindProxy,
     webRoot: webRoot === undefined ? undefined : resolve(webRoot),
     config: admins,
     setup,
@@ -372,9 +392,40 @@ function main(): void {
     peers,
     appOrigins: appOrigins as string[],
   })
-  const ready = () => console.error(`nuthatch ${VERSION} listening at ${socketPath === undefined ? `http://${listen}` : listen}`)
+  // The certificate: read from its files, or made and kept beside the store.
+  const tlsDir = join(dirname(resolve(storePath)), 'tls')
+  const tlsNames = tlsConfig && 'selfSigned' in tlsConfig ? tlsConfig.names : []
+  const tlsMaterial = (): { cert: string; key: string; made?: boolean } => {
+    if (!tlsConfig) throw new Error('no [tls]')
+    if ('selfSigned' in tlsConfig) return keptSelfSigned(tlsDir, machineNames(tlsNames), ['localhost', osHostname(), ...tlsNames])
+    try {
+      return { cert: readFileSync(tlsConfig.cert, 'utf8'), key: readFileSync(tlsConfig.key, 'utf8') }
+    } catch (err) {
+      fail(`[tls]: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  const scheme = tlsConfig ? 'https' : 'http'
+  const ready = () => console.error(`nuthatch ${VERSION} listening at ${socketPath === undefined ? `${scheme}://${listen}` : listen}`)
   let server: ReturnType<typeof createAdaptorServer>
-  if (socketPath === undefined) {
+  if (socketPath === undefined && tlsConfig) {
+    let held = tlsMaterial()
+    if (held.made) console.error(`tls: a new self-signed certificate in ${tlsDir}`)
+    if ('selfSigned' in tlsConfig) console.error(`tls: self-signed, SHA-256 fingerprint ${fingerprint(held.cert)} (the one a browser should show)`)
+    const https = serve({ fetch: app.fetch, hostname, port, createServer: createHttpsServer, serverOptions: { cert: held.cert, key: held.key } }, ready)
+    server = https
+    // A renewed certificate (Let's Encrypt), or one made again near its end, is taken up within the hour.
+    setInterval(() => {
+      try {
+        const now = tlsMaterial()
+        if (certId(now.cert) === certId(held.cert)) return
+        ;(https as unknown as { setSecureContext(o: object): void }).setSecureContext({ cert: now.cert, key: now.key })
+        held = now
+        console.error(`tls: certificate renewed${'selfSigned' in tlsConfig ? `, SHA-256 fingerprint ${fingerprint(now.cert)}` : ''}`)
+      } catch (err) {
+        console.error(`tls: cannot take the renewed certificate: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }, 3600_000).unref()
+  } else if (socketPath === undefined) {
     server = serve({ fetch: app.fetch, hostname, port }, ready)
   } else {
     // A socket left by an earlier run goes; anything else there is kept.
