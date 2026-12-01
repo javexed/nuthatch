@@ -18,7 +18,10 @@ usage() {
     cat <<'EOF'
 Usage: contrib/quick-start [options]
 
-  --port N             port of the web interface, on 127.0.0.1 (7780)
+  --port N             port of the web interface (7780)
+  --lan                open to other machines: HTTPS with a certificate
+                       nuthatch makes (browsers warn once); else this
+                       machine only
   --user NAME          the first user, who may do everything (admin)
   --password-file F    that user's password: the first line of F, "-" for
                        stdin
@@ -36,6 +39,7 @@ user=admin
 password_file=
 linger=1
 interactive=1
+lan=0
 [ -t 0 ] || interactive=0
 me=${USER:-$(id -un)}
 run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -53,6 +57,7 @@ while [ $# -gt 0 ]; do
         --password-file) value "$@"; password_file=$2; shift 2 ;;
         --checkd-src) value "$@"; checkd=$2; shift 2 ;;
         --no-linger) linger=0; shift ;;
+        --lan) lan=1; shift ;;
         -y|--yes) interactive=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "unknown option: $1" ;;
@@ -74,6 +79,10 @@ isyes() { case $1 in y|Y|yes|Yes|YES) return 0 ;; *) return 1 ;; esac; }
 if [ $interactive = 1 ]; then
     echo "checkd and nuthatch for $me on this machine. Enter keeps what is in [ ]."
     ask port "Port"
+    others=n
+    [ $lan = 0 ] || others=y
+    ask others "Open to other machines, over HTTPS (y/n)"
+    if isyes "$others"; then lan=1; else lan=0; fi
     ask user "First user"
     keep=y
     [ $linger = 1 ] || keep=n
@@ -88,10 +97,12 @@ case $user in ''|*[!A-Za-z0-9._-]*) fail "user $user: letters, digits, '.', '_' 
 # What it needs, before anything is changed.
 [ "$nuthatch" = "$HOME/nuthatch" ] || fail "nuthatch must be in ~/nuthatch (its user service runs from there), not $nuthatch"
 [ -d "$checkd/.git" ] || fail "no checkd in $checkd: git clone https://github.com/javexed/checkd.git ~/checkd"
+# rustup puts cargo there, on the PATH of the next login only.
+[ -x "$HOME/.cargo/bin/cargo" ] && PATH=$HOME/.cargo/bin:$PATH
 command -v cargo >/dev/null || fail "cargo is missing: install Rust (https://rustup.rs)"
 node=$(command -v node) || fail "node is missing: install Node 22.18 or later"
 "$node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=18)?0:1)' \
-    || fail "Node $("$node" --version) is too old: 22.18 or later"
+    || fail "Node $("$node" --version) is too old: 22.18 or later, from https://nodejs.org (Debian 13 and Ubuntu 24.04 have older)"
 command -v pnpm >/dev/null || command -v corepack >/dev/null || fail "pnpm is missing: install pnpm, or a Node that has corepack"
 command -v openssl >/dev/null || fail "openssl is missing"
 command -v systemctl >/dev/null || fail "systemd is needed for the user services"
@@ -120,7 +131,7 @@ fi
 
 if [ $interactive = 1 ]; then
     if [ $linger = 1 ]; then after="keeps running after you log out"; else after="stops when you log out"; fi
-    printf '\nhttp://127.0.0.1:%s, user %s, %s.\n' "$port" "$user" "$after"
+    printf '\n%s, user %s, %s.\n' "$([ $lan = 1 ] && echo "https://$(uname -n):$port" || echo "http://127.0.0.1:$port")" "$user" "$after"
     go=y
     ask go "Build and start (y/n)"
     isyes "$go" || fail "stopped: nothing changed"
@@ -173,8 +184,9 @@ for r in all_hosts all_services all_host_commands all_service_commands \
     system_commands system_information configuration_information config_edit; do
     roles+="authorized_for_$r = [\"$user\"]"$'\n'
 done
+if [ $lan = 1 ]; then listen=0.0.0.0; else listen=127.0.0.1; fi
 cat > "$config/nuthatch/nuthatch.toml" <<EOF
-listen = "127.0.0.1:$port"
+listen = "$listen:$port"
 web_root = "$nuthatch/web/dist"
 store = "$state/nuthatch/nuthatch.sqlite"
 htpasswd = "$config/nuthatch/htpasswd"
@@ -190,6 +202,8 @@ dir = "$config/checkd/managed"
 main = "$config/checkd/naemon.cfg"
 verify = ["$HOME/.local/bin/checkd", "verify", "--quiet", "{main}"]
 EOF
+# Open to other machines: HTTPS, with a certificate nuthatch makes and keeps.
+[ $lan = 0 ] || printf '\n[tls]\nself_signed = true\n' >> "$config/nuthatch/nuthatch.toml"
 
 step "starting both"
 install -Dm 644 "$checkd/contrib/systemd/checkd-user.service" "$config/systemd/user/checkd.service"
@@ -203,9 +217,23 @@ if [ $linger = 1 ] && [ "$(loginctl show-user "$me" -p Linger --value 2>/dev/nul
 fi
 
 for _ in $(seq 30); do
-    if "$node" -e "fetch('http://127.0.0.1:$port/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"; then
-        printf '\nReady: http://127.0.0.1:%s, user %s.\n' "$port" "$user"
-        echo "From other machines: tailscale serve, or a proxy that does TLS (README)."
+    # Its own certificate, when it made one: the check takes it as it is.
+    if "$node" -e "require('$([ $lan = 1 ] && echo https || echo http)').get({host:'127.0.0.1',port:$port,path:'/',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"; then
+        if [ $lan = 1 ]; then
+            printf '\nReady: https://%s:%s, user %s.\n' "$(uname -n)" "$port" "$user"
+            crt=$state/nuthatch/tls/self-signed.crt
+            [ -f "$crt" ] && echo "The browser warns once of the certificate; accept it when it shows $(openssl x509 -in "$crt" -noout -fingerprint -sha256 | cut -d= -f2)."
+        else
+            printf '\nReady: http://127.0.0.1:%s, user %s.\n' "$port" "$user"
+        fi
+        # checkd's ping needs the user's group within this range (a container's is often 65534 alone).
+        read -r low high < /proc/sys/net/ipv4/ping_group_range 2>/dev/null || { low=0; high=4294967295; }
+        group=$(id -g)
+        if [ "$group" -lt "$low" ] || [ "$group" -gt "$high" ]; then
+            echo "Ping is not allowed for your group here, so the host will show DOWN. As root:"
+            echo "  echo 'net.ipv4.ping_group_range = 0 65535' > /etc/sysctl.d/60-ping.conf && sysctl --system"
+        fi
+        [ $lan = 1 ] || echo "From other machines: run this with --lan, or tailscale serve, or a proxy that does TLS (README)."
         exit 0
     fi
     sleep 1

@@ -269,9 +269,10 @@ here and in the Android app, are made from `docs/logo.svg` by
 - `htpasswd`: users and passwords, as `htpasswd -B` writes them (bcrypt);
   SHA-crypt and Apache's `$apr1$` are read too. A user is the contact of
   the same name.
-- nuthatch speaks plain HTTP. It refuses to listen beyond the machine
-  unless `behind_proxy = true` says a proxy in front does TLS; the
-  session's cookie is then marked `Secure`.
+- nuthatch refuses plain HTTP beyond the machine: it listens there when
+  `behind_proxy = true` says a proxy in front does TLS, or with HTTPS of
+  its own, `[tls]` ([install guide](docs/install.md#https-of-its-own));
+  the session's cookie is then marked `Secure`.
 - `store`: an SQLite file for sessions, API tokens, preferences, the
   audit log (logins, commands sent, commands refused), and what
   [SECURITY.md](SECURITY.md#what-it-keeps) lists besides. A newer nuthatch migrates an older file when

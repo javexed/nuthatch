@@ -1437,6 +1437,7 @@ describe('agents', () => {
     const backend = fake('site', (request) => {
       if (request.startsWith('GET contactgroups')) return []
       if (request === 'GET contacts\nColumns: name') return [['ops'], ['viewer']]
+      if (request.startsWith('GET hosts\nColumns: name address\nFilter: name = ')) return request.endsWith('= web1') ? [['web1', '192.0.2.21']] : []
       if (request.startsWith('GET hosts\nColumns: name\nFilter: name = ')) return request.endsWith('= web1') || request.endsWith('= win1') ? [[request.split('= ')[1]]] : []
       return []
     })
@@ -1535,6 +1536,108 @@ describe('agents', () => {
     })
     for (const path of ['/agent/update/site/web1', '/agent/update/site/web1/x', '/agent/update/site']) await only(new Request(`https://h${path}?arch=x86_64`))
     expect(reached).toEqual(['/agent/update/site/web1'])
+  })
+
+  it('lets a machine join by a code, once someone approves it, and not before', async () => {
+    const s = site({ authorized_for_config_edit: ['ops'] })
+    const json = { 'Content-Type': 'application/json', 'X-Requested-With': 'nuthatch' }
+    const api = async (method: string, path: string, body?: unknown) => {
+      const answer = await s.app.request(`/api/v1/agents/site/joins${path}`, { method, headers: json, ...(body ? { body: JSON.stringify(body) } : {}) })
+      return { status: answer.status, body: (await answer.json()) as Record<string, unknown> }
+    }
+    const ask = (code: string, name: string) => s.app.request(`/agent/join/${code}`, { method: 'POST', body: new URLSearchParams({ name, os: 'Debian GNU/Linux 13', arch: 'x86_64' }) })
+    const wait = (ticket: string) => s.app.request(`/agent/join/wait/${ticket}`)
+
+    // A code for one machine: shown once, as a command.
+    const made = await api('POST', '', { hours: 2 })
+    expect(made.status).toBe(200)
+    const command = made.body.command as string
+    expect(command).toMatch(/^curl -fsSL --connect-timeout 10 --proto '=https' 'https:\/\/nuthatch\.example\.test\/agent\/join\/[A-Za-z0-9_-]{24}' \| sudo sh$/)
+    const code = /join\/([A-Za-z0-9_-]+)'/.exec(command)?.[1] ?? ''
+    expect((await api('GET', '')).body.codes).toMatchObject([{ id: made.body.id, uses: 1, used: 0, by: 'ops' }])
+    expect(JSON.stringify((await api('GET', '')).body)).not.toContain(code)
+    // The script it fetches asks, and a shell reads it.
+    const script = await (await s.app.request(`/agent/join/${code}`)).text()
+    expect(script).toContain(`'https://nuthatch.example.test/agent/join/${code}'`)
+    writeFileSync(join(s.dir, 'join.sh'), script)
+    expect(execFileSync('sh', ['-n', join(s.dir, 'join.sh')]).toString()).toBe('')
+
+    // It asks: a ticket; the code is used up; nothing installed yet.
+    const asked = await ask(code, 'web1')
+    expect(asked.status).toBe(200)
+    const ticket = await asked.text()
+    expect((await ask(code, 'web2')).status).toBe(404)
+    expect((await wait(ticket)).status).toBe(202)
+    expect(existsSync(join(s.dir, 'agents', 'web1.new'))).toBe(false)
+    const waiting = (await api('GET', '')).body.waiting as { id: string; name: string; os: string }[]
+    expect(waiting).toMatchObject([{ name: 'web1', os: 'Debian GNU/Linux 13', arch: 'x86_64' }])
+
+    // A host the engine has already: approved again, knowingly, only.
+    const known = await api('POST', `/waiting/${waiting[0]?.id}`, { approve: true })
+    expect([known.status, known.body.error]).toEqual([400, 'web1 is in the engine already, at 192.0.2.21: approve again to have its checks run by this machine'])
+    expect(existsSync(join(s.dir, 'agents', 'web1.new'))).toBe(false)
+    // Approved: the install script, once, with the host's own token.
+    expect((await api('POST', `/waiting/${waiting[0]?.id}`, { approve: true, existing: true })).status).toBe(200)
+    const approved = await wait(ticket)
+    expect(approved.status).toBe(200)
+    const install = await approved.text()
+    const token = readFileSync(join(s.dir, 'agents', 'web1.new'), 'utf8').trim()
+    expect(install).toContain(token)
+    expect(install).toContain('--name web1')
+    expect((await wait(ticket)).status).toBe(404)
+    expect(s.store.auditTail(10).map((a) => a.action)).toEqual(expect.arrayContaining(['agent join code', 'agent join asked', 'agent join approved']))
+    // Another machine asking as web1 now cannot take its pending token.
+    const again = await api('POST', '', {})
+    const codeA = /join\/([A-Za-z0-9_-]+)'/.exec(again.body.command as string)?.[1] ?? ''
+    await ask(codeA, 'web1')
+    const [squat] = (await api('GET', '')).body.waiting as { id: string }[]
+    const taken = await api('POST', `/waiting/${squat?.id}`, { approve: true, existing: true })
+    expect([taken.status, taken.body.error]).toEqual([400, 'web1 has an agent being installed: remove it first'])
+    expect(readFileSync(join(s.dir, 'agents', 'web1.new'), 'utf8').trim()).toBe(token)
+    await api('POST', `/waiting/${squat?.id}`, { approve: false })
+    // What a machine says is shown without controls or format characters.
+    const fmt = await api('POST', '', {})
+    const codeF = /join\/([A-Za-z0-9_-]+)'/.exec(fmt.body.command as string)?.[1] ?? ''
+    await s.app.request(`/agent/join/${codeF}`, { method: 'POST', body: new URLSearchParams({ name: 'box9', os: 'Debian\u202e 192.0.2.5 \u200b13', arch: 'x86\u0085_64' }) })
+    expect((await api('GET', '')).body.waiting).toMatchObject([{ name: 'box9', os: 'Debian 192.0.2.5 13', arch: 'x86_64' }])
+
+    // Refused; and a host the engine does not have, with no config kept here.
+    const two = await api('POST', '', { uses: 3 })
+    const code2 = /join\/([A-Za-z0-9_-]+)'/.exec(two.body.command as string)?.[1] ?? ''
+    const t1 = await (await ask(code2, 'box1')).text()
+    const t2 = await (await ask(code2, 'box2')).text()
+    const listed = (await api('GET', '')).body.waiting as { id: string; name: string }[]
+    const w1 = listed.find((w) => w.name === 'box1')
+    const w2 = listed.find((w) => w.name === 'box2')
+    expect((await api('POST', `/waiting/${w1?.id}`, { approve: false })).status).toBe(200)
+    expect((await wait(t1)).status).toBe(403)
+    const unknown = await api('POST', `/waiting/${w2?.id}`, { approve: true })
+    expect([unknown.status, unknown.body.error]).toEqual([400, 'the engine has no host box2, and nuthatch does not keep its config: add the host there first'])
+    expect((await api('POST', `/waiting/${w2?.id}`, { approve: true, host: 'bad name' })).status).toBe(400)
+    // Taken back: what waits by it is no longer waited for, and the code fetches nothing.
+    expect((await api('DELETE', `/${two.body.id}`)).status).toBe(200)
+    expect((await wait(t2)).status).toBe(404)
+    expect((await s.app.request(`/agent/join/${code2}`)).status).toBe(404)
+    expect((await ask(code2, 'box3')).status).toBe(404)
+
+    // Not a name; not for those without config_edit.
+    const three = await api('POST', '', {})
+    const code3 = /join\/([A-Za-z0-9_-]+)'/.exec(three.body.command as string)?.[1] ?? ''
+    expect((await ask(code3, '../etc')).status).toBe(404)
+    expect((await api('POST', '', { hours: 0 })).status).toBe(400)
+    const viewer = site({})
+    expect((await viewer.app.request('/api/v1/agents/site/joins', { headers: json })).status).toBe(403)
+
+    // nuthatch's own listener for hosts lets joining through, and nothing else new.
+    const reached: string[] = []
+    const only = hostsOnly((request) => {
+      reached.push(`${request.method} ${new URL(request.url).pathname}`)
+      return new Response('ok')
+    })
+    for (const [method, path] of [['GET', `/agent/join/${code3}`], ['POST', `/agent/join/${code3}`], ['GET', '/agent/join/wait/abc'], ['POST', '/agent/join/wait/abc'], ['POST', '/agent/install/x'], ['GET', '/api/v1/agents/site/joins']] as const) {
+      await only(new Request(`https://h${path}`, { method }))
+    }
+    expect(reached).toEqual([`GET /agent/join/${code3}`, `POST /agent/join/${code3}`, 'GET /agent/join/wait/abc'])
   })
 
   it('signs the binaries with a key made here, and agents installed with it take only those, later than theirs', async () => {

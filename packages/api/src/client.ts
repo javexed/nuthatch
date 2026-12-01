@@ -4,7 +4,7 @@
 // CSRF value with every request that changes something. Given a token
 // (the phone app), it sends that instead and needs neither.
 
-import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings } from './types.ts'
+import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins } from './types.ts'
 
 /** How long the stream of events may say nothing before it is opened anew. */
 export const EVENTS_SILENCE = 40_000
@@ -204,6 +204,26 @@ export class Client {
   /** The dashboard to start on, the user's own or (config_edit) everyone's; null: none. */
   setStart(dashboard: number | null, everyone = false): Promise<{ start?: { id: number; mine: boolean }; site_start?: number }> {
     return this.call('PUT', '/api/v1/start', { dashboard, everyone })
+  }
+
+  /** Join codes in force, and the machines waiting to join (config_edit). */
+  joins(backend: string): Promise<Joins> {
+    return this.call('GET', `/api/v1/agents/${encodeURIComponent(backend)}/joins`)
+  }
+
+  /** A new join code: its command, shown once. */
+  makeJoin(backend: string, hours: number, uses: number): Promise<{ id: string; until: number; uses: number; command: string }> {
+    return this.call('POST', `/api/v1/agents/${encodeURIComponent(backend)}/joins`, { hours, uses })
+  }
+
+  revokeJoin(backend: string, id: string): Promise<Joins> {
+    return this.call('DELETE', `/api/v1/agents/${encodeURIComponent(backend)}/joins/${encodeURIComponent(id)}`)
+  }
+
+  /** Approves a machine waiting to join, as `host`, or refuses it;
+   * `existing`: knowingly, for a host the engine has already. */
+  answerJoin(backend: string, id: string, approve: boolean, host?: string, existing = false): Promise<Joins> {
+    return this.call('POST', `/api/v1/agents/${encodeURIComponent(backend)}/joins/waiting/${encodeURIComponent(id)}`, { approve, ...(host ? { host } : {}), ...(existing ? { existing } : {}) })
   }
 
   /** Keys kept away from nuthatch: the certificates of the signing key and the recovery key, PEM. */

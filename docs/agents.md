@@ -114,6 +114,29 @@ Windows machine.
 the agent is shut out and the host's checks go back to where they ran.
 It stays installed on the host.
 
+## A machine that joins by a code
+
+For a machine nuthatch cannot reach first (behind NAT, a cloud VM, one of
+many): on **Config → Join**, **Make a code**, for so many hours (24) and
+so many machines (1). The command is shown once; on the machine, as root:
+
+    curl -fsSL 'https://nuthatch.example.test/agent/join/<code>' | sudo sh
+
+It says the machine's name, system and address, and waits up to an hour.
+In nuthatch it shows under **Waiting to join**: **Approve** it, under the
+name it gave or another, or **Refuse** it. Approved, the machine is given
+the agent's install script, as an install command gives it; a host the
+engine does not have yet is added (with nuthatch's config pages, on the
+engine's first host template, at the address the machine asked from),
+and its base checks follow as above. Refused, it is told so.
+
+Nothing is installed, and no host added, before someone with
+`config_edit` approves. A code lets a machine ask, nothing more: it is
+kept hashed, ends after its hours or uses, and **Take back** ends it at
+once, with what waits by it. What waits is kept in memory: after a
+restart of nuthatch, the command is run again. Linux only, for now; a
+Windows machine is added from its host's page.
+
 ## Updates
 
 The host's page shows the version of its agent, and when that is older
@@ -397,8 +420,10 @@ opened at, and need `https`; plain `http` only on this machine
 
 ## What anyone can fetch
 
-`/agent/install/<code>` and `/agent/bin/<file>` need no login: a host
-running the command has none. A script holds the host's token and is
+`/agent/install/<code>`, `/agent/bin/<file>` and `/agent/join/...` need
+no login: a host running the command has none. A join code fetches only
+the script that asks, and asking gives only a ticket to wait by: the
+install script comes when someone approves. A script holds the host's token and is
 given once, for a code made by someone with `config_edit`; each fetch is
 in the audit log; a `HEAD` request does not use the code up. The
 binaries hold nothing secret.

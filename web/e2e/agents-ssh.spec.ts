@@ -399,3 +399,40 @@ test('keys kept away from nuthatch: an agent pins both, and follows a handover f
     rmSync(keysDir, { recursive: true, force: true })
   }
 })
+
+test('a machine joins by a code: it asks, waits, and installs once approved, under the name chosen', async ({ page }) => {
+  test.skip(!target(), 'needs dev/ssh-target')
+  test.skip(test.info().project.name !== 'desktop', 'one install is enough')
+  test.setTimeout(300_000)
+  await login(page, 'admin')
+  await page.goto('/config')
+  await chooseBackend(page, 'checkd')
+  const card = page.getByRole('region', { name: 'Join' })
+  await card.getByRole('button', { name: 'Make a code' }).click()
+  await card.getByRole('form', { name: 'Make a join code' }).getByRole('button', { name: 'Make' }).click()
+  const command = (await card.locator('.made code').textContent())?.trim() ?? ''
+  expect(command).toMatch(/\/agent\/join\/[A-Za-z0-9_-]+' \| sudo sh$/)
+  await fits(page)
+  // On the machine, as root: it asks, and waits.
+  inTarget('rm', '-f', '/tmp/join.log')
+  execFileSync('docker', ['exec', '-d', 'nuthatch-ssh-target', 'sh', '-c', `${command.replace(/ \| sudo sh$/, ' | sh')} > /tmp/join.log 2>&1`])
+  const waiting = card.getByRole('list', { name: 'Waiting to join' }).getByRole('listitem')
+  await expect(waiting).toHaveCount(1, { timeout: 30_000 })
+  await expect.poll(() => inTarget('cat', '/tmp/join.log'), { timeout: 20_000 }).toContain('Asked to join as')
+  // Nothing installed before it is approved.
+  expect(existsSync(join(agentsDir, 'lab2.new')) || existsSync(join(agentsDir, 'lab2.token'))).toBe(false)
+  await waiting.getByLabel('Host name').fill('lab2')
+  // lab2 is in the engine already: said, and approved knowingly.
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain('lab2 is in the engine already')
+    void dialog.accept()
+  })
+  await waiting.getByRole('button', { name: 'Approve' }).click()
+  await expect(waiting).toHaveCount(0)
+  // It takes the install script within its next asking, and the agent joins checkd.
+  await expect.poll(() => inTarget('cat', '/tmp/join.log'), { timeout: 60_000 }).toContain('Approved: installing the agent')
+  await expect.poll(() => existsSync(join(agentsDir, 'lab2.token')), { timeout: 90_000 }).toBe(true)
+  expect(inTarget('systemctl', 'is-active', 'checkd-agent').trim()).toBe('active')
+  // The code is used up.
+  await expect(card.getByRole('list', { name: 'Join codes' })).toHaveCount(0)
+})
