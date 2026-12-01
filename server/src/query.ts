@@ -104,7 +104,9 @@ export async function rows(backends: Backend[], user: string, roles: Roles, body
   const errors: Record<string, string> = {}
   let found: { backend: string; values: unknown[] }[] = []
   for (const answer of await ask(asked, request, how.kind === 'limited')) {
-    if (answer.rows) found.push(...answer.rows.map((values) => ({ backend: answer.name, values })))
+    // One by one: a spread of a big answer (the log, sorted: all of it)
+    // overflows the stack, at about a hundred thousand rows.
+    if (answer.rows) for (const values of answer.rows) found.push({ backend: answer.name, values })
     else errors[answer.name] = answer.error ?? 'no answer'
   }
   const total = keys.length === 0 ? null : found.length
