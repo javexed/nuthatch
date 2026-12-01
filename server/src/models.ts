@@ -490,25 +490,36 @@ async function* pulling(url: string, key: string, name: string, signal: AbortSig
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let held = ''
+  // Done only when Ollama says so: a stream cut short is no model.
+  let succeeded = false
+  const step = (line: string) => {
+    const said = parse(line)
+    if (typeof said.error === 'string') throw new ModelError(said.error.slice(0, 300))
+    const status = typeof said.status === 'string' ? said.status.slice(0, 100) : ''
+    if (status === 'success') succeeded = true
+    return {
+      status,
+      ...(typeof said.total === 'number' ? { total: said.total } : {}),
+      ...(typeof said.completed === 'number' ? { completed: said.completed } : {}),
+    }
+  }
   for (;;) {
     const { done, value } = await reader.read()
-    if (done) break
-    held += decoder.decode(value, { stream: true })
+    held += done ? decoder.decode() : decoder.decode(value, { stream: true })
     if (held.length > 1_000_000) throw new ModelError('the model service sent too much')
     let at: number
     while ((at = held.indexOf('\n')) >= 0) {
       const line = held.slice(0, at).trim()
       held = held.slice(at + 1)
-      if (!line) continue
-      const step = parse(line)
-      if (typeof step.error === 'string') throw new ModelError(step.error.slice(0, 300))
-      yield {
-        status: typeof step.status === 'string' ? step.status.slice(0, 100) : '',
-        ...(typeof step.total === 'number' ? { total: step.total } : {}),
-        ...(typeof step.completed === 'number' ? { completed: step.completed } : {}),
-      }
+      if (line) yield step(line)
+    }
+    if (done) {
+      // The last line, without its newline.
+      if (held.trim()) yield step(held.trim())
+      break
     }
   }
+  if (!succeeded) throw new ModelError('the model service stopped before the model was fetched')
 }
 
 export async function listModels(service: Service, url: string, key: string, signal: AbortSignal, fetcher: Fetch = fetch): Promise<string[]> {

@@ -1131,9 +1131,17 @@ export function buildApp(deps: Deps): Hono<Env> {
       query: (query) => queryAs(user, query),
       graph: (backend, host, service, hours) => graphAs(user, backend, host, service, hours),
     }
-    const result = await assistant.test(user, sent, reader, c.req.raw.signal)
-    deps.store.audit(user, '', 'assistant model test', `${String(sent.model).slice(0, 200)}: ${result.ok ? 'right' : 'wrong'}`)
-    return c.json(result)
+    let usage = ''
+    let outcome = 'not finished'
+    try {
+      const result = await assistant.test(user, sent, reader, c.req.raw.signal, (steps, input, output) => {
+        usage = `; ${steps} steps, ${input} tokens in, ${output} out`
+      })
+      outcome = result.ok ? 'right' : 'wrong'
+      return c.json(result)
+    } finally {
+      deps.store.audit(user, '', 'assistant model test', `${String(sent.model).slice(0, 200)}: ${outcome}${usage}`)
+    }
   })
 
   // A question to the assistant: the answer comes as it is written, with

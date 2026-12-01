@@ -385,11 +385,11 @@ export class Client {
   }
 
   /** Has Ollama fetch a model (config_edit): its progress to `onEvent`, until done or failed. */
-  async pullModel(url: string, name: string, onEvent: (event: PullEvent) => void, signal: AbortSignal): Promise<void> {
+  async pullModel(url: string, name: string, onEvent: (event: PullEvent) => void, signal: AbortSignal, key?: string): Promise<void> {
     const answer = await this.fetch(this.base + '/api/v1/assistant/pull', {
       method: 'POST',
       headers: { ...this.headers(true), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ service: 'ollama', url, name }),
+      body: JSON.stringify({ service: 'ollama', url, name, ...(key ? { key } : {}) }),
       credentials: this.token ? 'omit' : 'same-origin',
       signal,
     })

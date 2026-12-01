@@ -15,7 +15,7 @@ const ADDRESS: Record<AssistantService, string> = {
 }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GUIDE: Partial<Record<AssistantService, string>> = {
-  ollama: 'Green did well in tests, yellow is untested, red did poorly or cannot look things up. Test tries the chosen model on this site.',
+  ollama: 'Green did well in tests, yellow was right sometimes or is untested, red did poorly or cannot look things up. Test tries the chosen model on this site.',
   anthropic: 'Opus answers best, Sonnet costs less, Haiku least.',
 }
 
@@ -77,17 +77,18 @@ async function list() {
 /** Ollama's models, sorted into those to use, those that call tools, and those that cannot. */
 const groups = computed(() => {
   const good = details.value.filter((d) => rating(d) === 'good')
+  const mixed = details.value.filter((d) => rating(d) === 'mixed')
   const tools = details.value.filter((d) => rating(d) === 'untested')
   const poor = details.value.filter((d) => rating(d) === 'poor')
   const without = details.value.filter((d) => rating(d) === 'none')
-  return { good, tools, poor, without }
+  return { good, mixed, tools, poor, without }
 })
 /** A test on this site goes first, then nuthatch's own rating. */
-function rating(d: ModelInfo): 'good' | 'untested' | 'poor' | 'none' {
+function rating(d: ModelInfo): 'good' | 'mixed' | 'untested' | 'poor' | 'none' {
   if (d.tools === false) return 'none'
   const here = tests.value[d.name]
   if (here) return here.ok ? 'good' : 'poor'
-  return d.rating === 'good' ? 'good' : d.rating === 'poor' ? 'poor' : 'untested'
+  return d.rating ?? 'untested'
 }
 const tested = computed(() => tests.value[model.value])
 
@@ -120,15 +121,25 @@ async function pull() {
   pullTotal.value = 0
   pullDone.value = 0
   error.value = ''
+  let finished = false
   try {
-    await api.pullModel(url.value.trim(), name, (e) => {
-      if (e.kind === 'progress') {
-        pullStatus.value = e.status
-        pullTotal.value = e.total ?? 0
-        pullDone.value = e.completed ?? 0
-      } else if (e.kind === 'error') error.value = e.error
-    }, stop.signal)
-    if (!error.value) {
+    await api.pullModel(
+      url.value.trim(),
+      name,
+      (e) => {
+        if (e.kind === 'progress') {
+          pullStatus.value = e.status
+          pullTotal.value = e.total ?? 0
+          pullDone.value = e.completed ?? 0
+        } else if (e.kind === 'done') finished = true
+        else error.value = e.error
+      },
+      stop.signal,
+      key.value.trim() || undefined,
+    )
+    // A stream that ends without done or an error: not fetched.
+    if (!finished && !error.value && !stop.signal.aborted) error.value = 'the model was not fetched'
+    if (finished) {
       await list()
       if (model.value === '' || !details.value.some((d) => d.name === model.value)) model.value = name
       pullName.value = ''
@@ -228,6 +239,9 @@ watch(on, (now) => {
         <optgroup v-if="groups.good.length" label="Recommended">
           <option v-for="d in groups.good" :key="d.name" :value="d.name" class="good">{{ shown(d) }}</option>
         </optgroup>
+        <optgroup v-if="groups.mixed.length" label="Right sometimes">
+          <option v-for="d in groups.mixed" :key="d.name" :value="d.name" class="mixed">{{ shown(d) }}</option>
+        </optgroup>
         <optgroup v-if="groups.tools.length" label="Untested">
           <option v-for="d in groups.tools" :key="d.name" :value="d.name" class="untested">{{ shown(d) }}</option>
         </optgroup>
@@ -307,10 +321,10 @@ watch(on, (now) => {
   flex: none;
 }
 .dot.good, option.good { --rated: var(--ok); }
-.dot.untested, option.untested { --rated: var(--warning); }
+.dot.mixed, option.mixed, .dot.untested, option.untested { --rated: var(--warning); }
 .dot.poor, .dot.none, option.poor { --rated: var(--critical); }
 .dot { background: var(--rated); }
-option.good, option.untested, option.poor { color: var(--rated); }
+option.good, option.mixed, option.untested, option.poor { color: var(--rated); }
 .test {
   display: flex;
   gap: 0.6rem;

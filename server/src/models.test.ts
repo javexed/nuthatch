@@ -168,6 +168,16 @@ describe('Ollama\'s models', () => {
     for await (const step of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), fetcher)) steps.push(step)
     expect(sent).toBe('http://127.0.0.1:11434/api/pull {"model":"qwen3:8b","stream":true}')
     expect(steps).toEqual([{ status: 'pulling manifest' }, { status: 'pulling a1b2', total: 100, completed: 40 }, { status: 'success' }])
+    // A last line without its newline is read; a stream that ends before
+    // success is no model.
+    const unended = (async () => new Response('{"status":"pulling a1b2"}\n{"status":"success"}')) as typeof fetch
+    const last = []
+    for await (const step of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), unended)) last.push(step.status)
+    expect(last).toEqual(['pulling a1b2', 'success'])
+    const cut = (async () => new Response('{"status":"pulling a1b2","total":100,"completed":40}\n')) as typeof fetch
+    await expect((async () => {
+      for await (const _ of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), cut)) void _
+    })()).rejects.toThrow('stopped before the model was fetched')
     const refusing = (async () => new Response('{"error":"pull model manifest: file does not exist"}\n')) as typeof fetch
     await expect((async () => {
       for await (const _ of pullModel('http://127.0.0.1:11434', '', 'nosuch:1b', signal(), refusing)) void _
@@ -265,7 +275,7 @@ describe('the shipped ratings', () => {
     const { rated, shippedRatings } = await import('./ratings.ts')
     const { models, tested } = shippedRatings()
     expect(tested).toMatch(/^\d{4}-\d\d-\d\d$/)
-    expect(models['qwen3:8b']?.rating).toBe('mixed')
+    expect(models['ornith:9b']?.rating).toBe('mixed')
     expect(Object.values(models).every((m) => ['good', 'mixed', 'poor'].includes(m.rating))).toBe(true)
     expect(rated('qwen3:8b-ctx12k')).toBe('qwen3:8b')
     expect(rated('s1-mini:latest')).toBe('s1-mini')

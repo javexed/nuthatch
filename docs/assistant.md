@@ -36,8 +36,9 @@ The model field suggests the models the service lists.
 - Ollama is asked with thinking off: on small models it takes most of
   an answer's time.
 - The model has to call tools. With Ollama, the model list shows each
-  model's size and colour: **green** did well in tests, **yellow** is
-  untested, **red** did poorly, or calls no tools and cannot be chosen.
+  model's size and colour: **green** did well in tests, **yellow** was
+  right sometimes or is untested, **red** did poorly, or calls no tools
+  and cannot be chosen.
   **Get a model** has Ollama fetch one by its name (`qwen3:8b`) and
   suggests the green ones not there yet, with the GPU memory each needs;
   a model is gigabytes, and leaving the page stops it.
@@ -109,8 +110,8 @@ right but slower.
 
 | Model | GPU memory | Right | Time per answer | Rating |
 |---|---|---|---|---|
-| `ornith:9b` | 9 GB | 7 of 9 | about 15 s | mixed |
-| `qwen3:8b` | 8 GB | 5 of 9 | about 5 s | mixed |
+| `ornith:9b` | 9 GB | 7 of 10 | about 12 s | right sometimes |
+| `qwen3:8b` | 8 GB | 1 of 10 | about 4 s | poor: says none are down when some are, miscounts |
 | `qwen3.5:9b` | 10 GB | 0 of 5 | about 12 s | poor |
 | `qwen3.5:4b`, `gemma4:e4b`, `granite4:tiny-h` | 6 to 10 GB | 0 of 3 | under 10 s | poor: wrong counts |
 | `mistral:7b`, `granite3.3:8b`, `gemma4:e2b` | 7 to 8 GB | 0 of 3 | under 10 s | poor: looked nothing up |

@@ -324,7 +324,14 @@ export class Assistant {
   private tests(): Record<string, ModelTest> {
     try {
       const kept = JSON.parse(this.store.pref('', 'assistant-tests') ?? '{}') as unknown
-      return kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? (kept as Record<string, ModelTest>) : {}
+      if (kept === null || typeof kept !== 'object' || Array.isArray(kept)) return {}
+      // Only whole entries: one that is not would break the rest.
+      return Object.fromEntries(
+        Object.entries(kept as Record<string, unknown>).filter(([, t]) => {
+          const e = t as Partial<ModelTest> | null
+          return e !== null && typeof e === 'object' && typeof e.ok === 'boolean' && typeof e.at === 'number' && typeof e.seconds === 'number' && Array.isArray(e.checks)
+        }),
+      ) as Record<string, ModelTest>
     } catch {
       return {}
     }
@@ -335,69 +342,118 @@ export class Assistant {
    * knows (which hosts are down; how many services are critical), each
    * to be looked up. Kept, so that the list shows how it did here.
    */
-  async test(user: string, given: Record<string, unknown>, reader: Reader, signal: AbortSignal): Promise<ModelTest> {
+  async test(user: string, given: Record<string, unknown>, reader: Reader, signal: AbortSignal, spent: (steps: number, input: number, output: number) => void = () => undefined): Promise<ModelTest> {
     const { service, url, key } = this.where(given)
     const model = checkModel(given.model)
     if (service === 'anthropic' && key === '') throw new Refused('no API key is set')
+    if (key !== '' && !keyMayGo(url)) throw new Refused(KEY_GOES)
+    // Refused before it starts: an answer under way would fail both
+    // questions, and that is not the model's doing.
+    if (this.busy.has(user)) throw new Refused('an answer is already under way')
     const use: Partial<Settings> = { service, url, key, model }
+    let steps = 0
+    let input = 0
+    let output = 0
     // Read before and after each question: a site changes while a model
     // answers, and either answer is right.
-    const downNow = async () => new Set((await reader.query({ table: 'hosts', columns: ['name', 'state'] })).rows.filter((r) => r.state !== 0).map((r) => String(r.name)))
+    const hostsNow = async () => {
+      const rows = (await reader.query({ table: 'hosts', columns: ['name', 'state'] })).rows
+      return { all: new Set(rows.map((r) => String(r.name))), down: new Set(rows.filter((r) => r.state !== 0).map((r) => String(r.name))) }
+    }
     const criticalNow = async () => (await reader.query({ table: 'services', columns: ['host_name'], headers: ['Filter: state = 2'] })).rows.length
 
+    /** The model's answer: the text after its last look, scored alone
+     * (what it writes before looking is not its answer). A failure that is
+     * not the model's (the service unreachable, a key refused) is refused,
+     * not kept as a wrong answer; no answer in time is the model's. */
     const ask = async (question: string): Promise<{ text: string; looked: number; error?: string; ms: number }> => {
       const started = Date.now()
       const stop = AbortSignal.any([signal, AbortSignal.timeout(TEST_WAIT)])
       let text = ''
       let looked = 0
       let error: string | undefined
-      for await (const said of this.answer(user, [{ role: 'user', text: question }], undefined, reader, stop, () => undefined, use)) {
-        if (said.kind === 'text') text += said.text
-        else if (said.kind === 'tool') looked++
-        else if (said.kind === 'error') error = said.error
+      const counted = (s: number, i: number, o: number) => {
+        steps += s
+        input += i
+        output += o
       }
-      if (stop.aborted && !signal.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
+      for await (const said of this.answer(user, [{ role: 'user', text: question }], undefined, reader, stop, counted, use)) {
+        if (said.kind === 'text') text += said.text
+        else if (said.kind === 'tool') {
+          looked++
+          text = ''
+        } else if (said.kind === 'error') error = said.error
+      }
       if (signal.aborted) throw new Refused('stopped')
+      if (stop.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
+      else if (error !== undefined) throw new Refused(`the model service: ${error}`)
       return { text, looked, ms: Date.now() - started, ...(error ? { error } : {}) }
     }
     const word = (name: string) => new RegExp(`(^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w-])`, 'i')
+    const NONE = /\b(no|none|zero)\b/i
     const checks: ModelTest['checks'] = []
+    try {
+      const before = await hostsNow()
+      const one = await ask('Which hosts are down or unreachable right now? Name each one, or say that none are.')
+      const after = await hostsNow()
+      // Down all along must be named, and only hosts down at either time
+      // may be; an answer that names none must say none are, and may only
+      // when none were at one of the times.
+      const named = [...new Set([...before.all, ...after.all])].filter((h) => word(h).test(one.text))
+      const downBoth = [...before.down].filter((h) => after.down.has(h))
+      const downEither = new Set([...before.down, ...after.down])
+      const noneDown = before.down.size === 0 || after.down.size === 0
+      const missed = downBoth.slice(0, 10).filter((h) => !named.includes(h))
+      const notDown = named.filter((h) => !downEither.has(h))
+      // An answer that opens with none: judged on that alone (it may go on
+      // to list the hosts that are up).
+      const opensNone = /^\W*(none\b|no\b|zero\b|there are no\b|all (\d+ )?hosts are up)/i.test(one.text.trim())
+      const why1 =
+        one.error ??
+        (one.looked === 0
+          ? 'did not look it up'
+          : opensNone
+            ? noneDown
+              ? ''
+              : 'said none are'
+            : named.length === 0
+            ? !NONE.test(one.text)
+              ? 'named no host'
+              : noneDown
+                ? ''
+                : 'said none are'
+            : missed.length > 0
+              ? `missed ${missed.join(', ')}`
+              : notDown.length > 0
+                ? `named ${notDown.slice(0, 5).join(', ')}, not down`
+                : '')
+      checks.push({ question: 'hosts down', said: one.text.trim().slice(0, 300), ok: why1 === '', why: why1 })
 
-    const downBefore = await downNow()
-    const one = await ask('Which hosts are down or unreachable right now? Name each one, or say that none are.')
-    const downAfter = await downNow()
-    // Down all along must be named; none down at either time may be said.
-    const down = [...downBefore].filter((h) => downAfter.has(h))
-    const noneDown = downBefore.size === 0 || downAfter.size === 0
-    const wanted = down.slice(0, 10)
-    const missed = wanted.filter((h) => !word(h).test(one.text))
-    const saidNone = /\b(no hosts?|none of the hosts|none are|none)\b/i.test(one.text.slice(0, 80))
-    checks.push({
-      question: 'hosts down',
-      said: one.text.trim().slice(0, 300),
-      ok: !one.error && one.looked > 0 && (saidNone ? noneDown : missed.length === 0 && (down.length > 0 || /\bno\b|\bnone\b|\bzero\b/i.test(one.text) || !noneDown)),
-      why: one.error ?? (one.looked === 0 ? 'did not look it up' : saidNone ? (noneDown ? '' : 'said none are') : missed.length > 0 ? `missed ${missed.join(', ')}` : down.length === 0 && noneDown && !/\bno\b|\bnone\b|\bzero\b/i.test(one.text) ? 'did not say none are' : ''),
-    })
+      const criticalBefore = await criticalNow()
+      const two = await ask('How many services are critical right now? Answer with the number first.')
+      const criticalAfter = await criticalNow()
+      // Dates and times are not the number.
+      const plain = two.text.replace(/\b\d{4}-\d\d-\d\d\b|\b\d{1,2}:\d\d(:\d\d)?\b|\b\d{9,}\b/g, ' ')
+      const first = /\b\d+\b/.exec(plain)?.[0]
+      const said = first !== undefined ? Number(first) : NONE.test(plain) ? 0 : undefined
+      const right = said === criticalBefore || said === criticalAfter
+      const why2 =
+        two.error ??
+        (two.looked === 0 ? 'did not look it up' : right ? '' : `said ${said ?? 'no number'}, not ${criticalBefore === criticalAfter ? criticalBefore : `${criticalBefore} or ${criticalAfter}`}`)
+      checks.push({ question: 'services critical', said: two.text.trim().slice(0, 300), ok: why2 === '', why: why2 })
 
-    const criticalBefore = await criticalNow()
-    const two = await ask('How many services are critical right now? Answer with the number first.')
-    const criticalAfter = await criticalNow()
-    const first = /\b\d+\b/.exec(two.text.replace(/\b(19|20)\d\d-\d\d-\d\d\b/g, ''))?.[0]
-    const said = first !== undefined ? Number(first) : /\b(no|none|zero)\b/i.test(two.text) ? 0 : undefined
-    checks.push({
-      question: 'services critical',
-      said: two.text.trim().slice(0, 300),
-      ok: !two.error && two.looked > 0 && (said === criticalBefore || said === criticalAfter),
-      why: two.error ?? (two.looked === 0 ? 'did not look it up' : said === criticalBefore || said === criticalAfter ? '' : `said ${said ?? 'no number'}, not ${criticalBefore === criticalAfter ? criticalBefore : `${criticalBefore} or ${criticalAfter}`}`),
-    })
-
-    const result: ModelTest = { ok: checks.every((c) => c.ok), at: Math.floor(Date.now() / 1000), seconds: Math.round((one.ms + two.ms) / 2000), checks }
-    const all = this.tests()
-    all[`${service} ${model}`] = result
-    // The newest 200.
-    const kept = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 200)
-    this.store.setPref('', 'assistant-tests', JSON.stringify(Object.fromEntries(kept)))
-    return result
+      const result: ModelTest = { ok: checks.every((c) => c.ok), at: Math.floor(Date.now() / 1000), seconds: Math.round((one.ms + two.ms) / 2000), checks }
+      const all = this.tests()
+      all[`${service} ${model}`] = result
+      // The newest 200.
+      const kept = Object.entries(all)
+        .sort((a, b) => b[1].at - a[1].at)
+        .slice(0, 200)
+      this.store.setPref('', 'assistant-tests', JSON.stringify(Object.fromEntries(kept)))
+      return result
+    } finally {
+      spent(steps, input, output)
+    }
   }
 
   /** Has the Ollama named fetch a model: its progress as it comes. */

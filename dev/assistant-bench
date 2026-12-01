@@ -24,6 +24,7 @@ import http.cookiejar
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -62,8 +63,10 @@ def sizes():
 
 
 def rated(name):
-    """A model's name as rated: no :latest."""
-    return name[: -len(":latest")] if name.endswith(":latest") else name
+    """A model's name as rated, as the server reads it: no :latest, nor the
+    -ctx12k of a copy with another context."""
+    name = name[: -len(":latest")] if name.endswith(":latest") else name
+    return re.sub(r"-ctx\d+k$", "", name)
 
 
 def main():

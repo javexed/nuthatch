@@ -226,6 +226,33 @@ describe('the assistant over HTTP', () => {
     expect(store.auditTail(5).some((row) => row.action === 'assistant model test')).toBe(true)
   })
 
+  it('scores the answer after the last look, names only hosts that are down, and keeps no failure that is not the model\'s', async () => {
+    const look = (id: string, table: string, before = '') => ({
+      content: [...(before ? [{ type: 'text', text: before }] : []), { type: 'tool_use', id, name: 'livestatus_query', input: { table, columns: ['name'] } }] as Block[],
+      stop: 'tool_use',
+    })
+    const say = (text: string) => ({ content: [{ type: 'text', text }] as Block[], stop: 'end_turn' })
+    // The site: web1 up, one critical service. Named as down while up:
+    // wrong. A number written before looking is not the answer.
+    const { call, store } = site(
+      scripted(look('a', 'hosts'), say('web1 is down; no others are.'), look('b', 'services', 'Let me count 2 things.'), say('1 is critical.'), look('c', 'hosts'), say('None. All hosts (web1) are UP.'), look('d', 'services'), say('1')),
+    )
+    expect((await call('PUT', '/api/v1/assistant/key', 'ann', { key: 'test-key-not-real-0123456789' })).status).toBe(200)
+    const scored = await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-opus-5-5' })).json()
+    expect(scored).toMatchObject({ ok: false, checks: [{ ok: false, why: 'named web1, not down' }, { ok: true }] })
+    // Opening with none, then listing the hosts that are up: right.
+    expect(await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-haiku-5-5' })).json()).toMatchObject({ ok: true })
+    // The service failing (here: the script runs out) is refused, not kept.
+    const failed = await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-sonnet-5-5' })
+    expect(failed.status).toBe(400)
+    expect(Object.keys(JSON.parse(store.pref('', 'assistant-tests') ?? '{}')).sort()).toEqual(['anthropic claude-haiku-5-5', 'anthropic claude-opus-5-5'])
+    // A key typed for a plain-http address elsewhere is not sent.
+    const plain = await call('POST', '/api/v1/assistant/test', 'ann', { service: 'openai', url: 'http://llm.example.com/v1', model: 'gpt-x', key: 'sk-not-real-000000' })
+    expect(plain.status).toBe(400)
+    expect(await plain.text()).toContain('only over https')
+    expect(store.auditTail(10).filter((row) => row.action === 'assistant model test').length).toBeGreaterThanOrEqual(2)
+  })
+
   it('has its service, address and model set by config_edit only, the key never shown', async () => {
     const { call, store } = site(scripted())
     expect((await call('GET', '/api/v1/assistant/settings', 'ops')).status).toBe(403)
