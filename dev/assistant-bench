@@ -10,9 +10,14 @@ nuthatch of its own (port 8095, a store of its own) and tries each model
 with the Test of the Config page, as often as --runs says: two questions
 about the demo site whose answers nuthatch knows, each to be looked up.
 
+Small models do well while little is wrong and slip when much is, and the
+demo site's problems come and go: so every other run, the bench makes the
+passive host passive1 down and its two services critical on both
+engines, and the runs between, up and OK. Both kinds are reported.
+
   good   right every run
-  mixed  right in some
-  poor   right in none, or about a minute or more an answer
+  mixed  right in half the runs or more
+  poor   right in fewer than half, or a minute or more an answer
 
 --write puts the ratings into server/src/model-ratings.json, with today's
 date and the GPU memory each model needs (about: its file, a quarter more
@@ -54,6 +59,20 @@ class Session:
                 return answer.status, json.loads(answer.read() or b"null")
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read() or b"null")
+
+
+def set_passive(busy):
+    """passive1 down and its services critical, or up and OK, on both engines."""
+    now = int(time.time())
+    commands = [
+        f"COMMAND [{now}] PROCESS_HOST_CHECK_RESULT;passive1;{1 if busy else 0};bench",
+        f"COMMAND [{now}] PROCESS_SERVICE_CHECK_RESULT;passive1;a;{2 if busy else 0};bench",
+        f"COMMAND [{now}] PROCESS_SERVICE_CHECK_RESULT;passive1;b;{2 if busy else 0};bench",
+    ]
+    for engine in ("naemon", "checkd"):
+        for command in commands:
+            subprocess.run(["socat", "-", f"UNIX-CONNECT:{os.path.join(ROOT, 'dev', 'run', engine, 'live')}"], input=command + "\n\n", text=True, capture_output=True, timeout=10)
+    time.sleep(2)
 
 
 def sizes():
@@ -116,28 +135,35 @@ def main():
         for model in args.models:
             runs = []
             for n in range(args.runs):
+                busy = n % 2 == 0
+                set_passive(busy)
                 status, body = session.call("POST", "/api/v1/assistant/test", {"service": "ollama", "url": OLLAMA, "model": model}, timeout=600)
                 if status != 200:
                     sys.exit(f"{model}: {status} {body}")
+                body["busy"] = busy
                 runs.append(body)
                 wrong = "; ".join(f"{c['question']}: {c['why']}" for c in body["checks"] if not c["ok"])
-                print(f"{model} run {n + 1}: {'right' if body['ok'] else 'wrong'}, {body['seconds']} s{'; ' + wrong if wrong else ''}", flush=True)
+                print(f"{model} run {n + 1} ({'busy' if busy else 'quiet'}): {'right' if body['ok'] else 'wrong'}, {body['seconds']} s{'; ' + wrong if wrong else ''}", flush=True)
                 for c in body["checks"]:
                     if not c["ok"] and c.get("said"):
                         print(f"    {c['question']} said: {' '.join(c['said'].split())[:200]}", flush=True)
             right = sum(1 for r in runs if r["ok"])
             seconds = sorted(r["seconds"] for r in runs)[len(runs) // 2]
-            rating = "poor" if right == 0 or seconds >= SLOW else "good" if right == len(runs) else "mixed"
+            rating = "poor" if right * 2 < len(runs) or seconds >= SLOW else "good" if right == len(runs) else "mixed"
             size = have.get(model, have.get(f"{model}:latest", 0))
-            results[rated(model)] = {"rating": rating, "gpu_gb": math.ceil(size * 1.25 + 1), "right": f"{right}/{len(runs)}", "seconds": seconds}
+            busy_right = sum(1 for r in runs if r["ok"] and r["busy"])
+            quiet_right = right - busy_right
+            busy_runs = sum(1 for r in runs if r["busy"])
+            results[rated(model)] = {"rating": rating, "gpu_gb": math.ceil(size * 1.25 + 1), "right": f"{right}/{len(runs)}", "busy": f"{busy_right}/{busy_runs}", "quiet": f"{quiet_right}/{len(runs) - busy_runs}", "seconds": seconds}
     finally:
+        set_passive(False)
         server.terminate()
         server.wait()
 
     print()
-    print(f"{'model':32} {'rating':7} {'right':6} {'s/answer':9} gpu GB")
+    print(f"{'model':32} {'rating':7} {'right':6} {'busy':5} {'quiet':6} {'s/answer':9} gpu GB")
     for name, r in results.items():
-        print(f"{name:32} {r['rating']:7} {r['right']:6} {r['seconds']:<9} {r['gpu_gb']}")
+        print(f"{name:32} {r['rating']:7} {r['right']:6} {r['busy']:5} {r['quiet']:6} {r['seconds']:<9} {r['gpu_gb']}")
     if args.write:
         with open(RATINGS) as f:
             file = json.load(f)

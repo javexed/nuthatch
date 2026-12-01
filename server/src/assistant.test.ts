@@ -333,7 +333,7 @@ describe('scoring a model test', () => {
     expect(judgeHosts('None of the hosts except web1 are down.', none, none)).toMatch(/^did not answer as asked/)
     expect(judgeHosts('No. web1 is down', none, none)).toBe('said none, and named hosts')
     // Not as asked, so not judged right, whatever is in it.
-    expect(judgeHosts('No hosts are unreachable; web1 is down.', one, one)).toBe('said none, and named hosts')
+    expect(judgeHosts('No hosts are unreachable; web1 is down.', one, one)).toMatch(/^did not answer as asked/)
     expect(judgeHosts('web1 is DOWN. The other hosts are UP.', one, one)).toMatch(/^did not answer as asked/)
     // Changed meanwhile: either is right; down all along must be named.
     expect(judgeHosts('None', one, none)).toBe('')
@@ -341,6 +341,31 @@ describe('scoring a model test', () => {
     expect(judgeHosts('web1', site(['web1', 'web2']), site(['web1', 'web2']))).toBe('missed web2')
     // A host named like a word: only as a name.
     expect(judgeHosts('router', site(['router']), site(['router']))).toBe('')
+  })
+
+  it('does not take a sentence that starts like none for none', () => {
+    const none = site([])
+    for (const text of ['No hosts other than web1 are down', 'All hosts are up apart from db1', 'No hosts are up', 'None of them are reachable', 'There are no hosts I could query']) {
+      expect(judgeHosts(text, none, none)).toMatch(/^did not answer as asked/)
+    }
+  })
+
+  it('takes names as they are: addresses, underscores, "and", none, case, every host down', () => {
+    const names = (down: string[]) => ({ all: new Set(['192.0.2.3', 'db_primary', 'web_1', 'web1', 'lb-and-proxy', 'none', 'WEB2', 'web2', ...Array.from({ length: 15 }, (_, n) => `h${n}`)]), down: new Set(down) })
+    const at = (down: string[]) => [names(down), names(down)] as const
+    expect(judgeHosts('192.0.2.3', ...at(['192.0.2.3']))).toBe('')
+    expect(judgeHosts('1. 192.0.2.3', ...at(['192.0.2.3']))).toBe('')
+    expect(judgeHosts('db_primary', ...at(['db_primary']))).toBe('')
+    expect(judgeHosts('db\\_primary', ...at(['db_primary']))).toBe('')
+    // web_1 is not web1.
+    expect(judgeHosts('web_1', ...at(['web1']))).toBe('missed web1')
+    expect(judgeHosts('lb-and-proxy', ...at(['lb-and-proxy']))).toBe('')
+    expect(judgeHosts('none', ...at(['none']))).toBe('')
+    expect(judgeHosts('WEB2', ...at(['web2']))).toBe('missed web2')
+    // More than ten down: each must be named.
+    const many = Array.from({ length: 15 }, (_, n) => `h${n}`)
+    expect(judgeHosts(many.slice(0, 10).join(', '), ...at(many))).toBe('missed h10, h11, h12, h13, h14')
+    expect(judgeHosts(many.join(', '), ...at(many))).toBe('')
   })
 
   it('takes the count as the first number that is no date or time', () => {
@@ -352,5 +377,8 @@ describe('scoring a model test', () => {
     expect(judgeCount('2', 3, 2)).toBe('')
     expect(judgeCount('1', 7, 7)).toBe('said 1, not 7')
     expect(judgeCount('many', 3, 4)).toBe('said no number, not 3 or 4')
+    // Digits in a name are no number; none only as the answer.
+    expect(judgeCount('db3: disk critical', 3, 3)).toBe('said no number, not 3')
+    expect(judgeCount('I could not tell, there is no data', 0, 0)).toBe('said no number, not 0')
   })
 })

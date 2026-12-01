@@ -93,7 +93,12 @@ const TEST_WAIT = 150_000
 /** A test's failures that are the service's, not the model's: refused,
  * not kept. The rest (declined, cut off, a tool call the service could not
  * read, no answer in time) are the model's. */
-const SERVICE_FAULT = /could not be reached|API key|may not use this model|does not know this model|too many requests|no model is set|already under way|^the model service answered \d|^the model service answered with an error|see the log/
+function serviceFault(error: string): boolean {
+  // What the model sent that could not be read, or that it cannot call
+  // tools: the model's.
+  if (/does not support tools|tool call|parsing tool|parse tool|tool_call/i.test(error)) return false
+  return /could not be reached|API key|may not use this model|does not know this model|too many requests|rate limit|overloaded|no model is set|already under way|^the model service answered|not JSON|line too long|see the log/i.test(error)
+}
 /** How many turns, and how long each, the browser may send. */
 const TURNS = 40
 const TURN_TEXT = 20_000
@@ -360,11 +365,17 @@ export class Assistant {
     let output = 0
     // Read before and after each question: a site changes while a model
     // answers, and either answer is right.
+    // A backend that does not answer would make "none" right: refused.
+    const whole = (answer: QueryAnswer) => {
+      const failed = Object.entries(answer.errors ?? {})
+      if (failed.length > 0) throw new Refused(`${failed[0]?.[0]} did not answer: ${failed[0]?.[1]}`)
+      return answer.rows
+    }
     const hostsNow = async () => {
-      const rows = (await reader.query({ table: 'hosts', columns: ['name', 'state'] })).rows
+      const rows = whole(await reader.query({ table: 'hosts', columns: ['name', 'state'] }))
       return { all: new Set(rows.map((r) => String(r.name))), down: new Set(rows.filter((r) => r.state !== 0).map((r) => String(r.name))) }
     }
-    const criticalNow = async () => (await reader.query({ table: 'services', columns: ['host_name'], headers: ['Filter: state = 2'] })).rows.length
+    const criticalNow = async () => whole(await reader.query({ table: 'services', columns: ['host_name'], headers: ['Filter: state = 2'] })).length
 
     /** The model's answer: the text after its last look, scored alone
      * (what it writes before looking is not its answer). A failure that is
@@ -390,7 +401,7 @@ export class Assistant {
       }
       if (signal.aborted) throw new Refused('stopped')
       if (stop.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
-      else if (error !== undefined && SERVICE_FAULT.test(error)) throw new Refused(error)
+      else if (error !== undefined && serviceFault(error)) throw new Refused(error)
       return { text, looked, ms: Date.now() - started, ...(error ? { error } : {}) }
     }
     const checks: ModelTest['checks'] = []
@@ -645,32 +656,46 @@ type Hosts = { all: Set<string>; down: Set<string> }
  * times; anything else is not the answer asked for.
  */
 export function judgeHosts(text: string, before: Hosts, after: Hosts): string {
-  const known = new Map([...before.all, ...after.all].map((h) => [h.toLowerCase(), h]))
+  const all = [...before.all, ...after.all]
+  const exact = new Set(all)
+  const folded = new Map<string, string>()
+  for (const h of all) if (!folded.has(h.toLowerCase())) folded.set(h.toLowerCase(), h)
+  // A part is a host as written, or after taking off what lists and
+  // Markdown put around a name; a name is never cut into.
+  const host = (part: string): string | undefined => {
+    const tries = [part, part.replace(/^([-•*]|\d+[.)])\s+/, ''), part.replace(/[.:!]+$/, '')]
+    const more = tries.flatMap((t) => [t, t.replace(/^\*\*(.*)\*\*$/, '$1').replace(/^`(.*)`$/, '$1').replace(/\\_/g, '_'), t.replace(/\s+(is|are)?\s*(down|unreachable)$/i, '')])
+    const clean = more.map((t) => t.trim().replace(/^\*\*(.*)\*\*$/, '$1').replace(/^`(.*)`$/, '$1').replace(/[.:!]+$/, '').replace(/\s+(is|are)?\s*(down|unreachable)$/i, '').trim())
+    for (const t of [...more, ...clean]) if (exact.has(t)) return t
+    for (const t of [...more, ...clean]) if (folded.has(t.toLowerCase())) return folded.get(t.toLowerCase())
+    return undefined
+  }
   const downBoth = [...before.down].filter((h) => after.down.has(h))
   const downEither = new Set([...before.down, ...after.down])
   const noneDown = before.down.size === 0 || after.down.size === 0
   const parts = text
-    .replace(/[*_`]/g, '')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[ \t]+/g, ' ')
-    .split(/[\n,;]|\.\s|\band\b/i)
-    .map((t) =>
-      t
-        .trim()
-        .replace(/^([-•]|\d+[.)])\s*/, '')
-        .replace(/[.:!]+$/, '')
-        .replace(/\s+(is|are)?\s*(down|unreachable)$/i, '')
-        .trim(),
-    )
-    .filter(Boolean)
-  const none = parts.filter((t) => /^(none|no|zero|no hosts?\b.*|none of (the|them)\b.*|there are no\b.*|all hosts are up\b.*)$/i.test(t) && !/\b(except|but)\b/i.test(t))
-  const named = parts.filter((t) => known.has(t.toLowerCase())).map((t) => known.get(t.toLowerCase()) as string)
-  const other = parts.filter((t) => !none.includes(t) && !known.has(t.toLowerCase()))
-  if (other.length > 0) return `did not answer as asked: "${(other[0] ?? '').slice(0, 40)}"`
+    // Not after a list's number: "1. web1" is one part.
+    .split(/[\n,;]|(?<!(?:^|\n)\s*\d+)\.\s|\s+and\s+/i)
+    .map((t) => t.trim())
+    .filter((t) => t !== '' && !/^[.*`_-]+$/.test(t))
+  const named: string[] = []
+  const none: string[] = []
+  const other: string[] = []
+  for (const part of parts) {
+    const h = host(part)
+    if (h !== undefined) named.push(h)
+    // None as asked, alone, not a sentence that may go on to say otherwise.
+    else if (/^\W*(none|no|zero|no hosts?( are)?( down)?( or unreachable)?( right now)?|there are none|all hosts are up)\W*$/i.test(part)) none.push(part)
+    else other.push(part)
+  }
+  if (other.length > 0) return `did not answer as asked: "${(other[0] ?? '').replace(/[.:!]+$/, '').slice(0, 40)}"`
   if (named.length === 0) return none.length === 0 ? 'named no host' : noneDown ? '' : 'said none are'
   if (none.length > 0) return 'said none, and named hosts'
-  const missed = downBoth.slice(0, 10).filter((h) => !named.includes(h))
-  if (missed.length > 0) return `missed ${missed.join(', ')}`
+  // Every host down all along: the question asks for each.
+  const missed = downBoth.filter((h) => !named.includes(h))
+  if (missed.length > 0) return `missed ${missed.slice(0, 5).join(', ')}${missed.length > 5 ? ` and ${missed.length - 5} more` : ''}`
   const notDown = named.filter((h) => !downEither.has(h))
   return notDown.length > 0 ? `named ${notDown.slice(0, 5).join(', ')}, not down` : ''
 }
@@ -684,8 +709,9 @@ export function judgeCount(text: string, before: number, after: number): string 
     .replace(/\b\d{1,2}:\d\d(:\d\d)?\b|\b\d{9,}\b/g, ' ')
     .replace(/[*_`]/g, '')
     .trim()
-  const first = /^\D{0,40}?(\d+)/.exec(plain)?.[1]
-  const said = first !== undefined ? Number(first) : /\b(no|none|zero)\b/i.test(plain) ? 0 : undefined
+  // The first number standing alone, near the start; none as the answer.
+  const first = /^.{0,40}?(?<![\w.-])(\d+)(?![\w-]|\.\d)/s.exec(plain)?.[1]
+  const said = first !== undefined ? Number(first) : /^\W*(none|no|zero)\W*$/i.test(plain) ? 0 : undefined
   return said === before || said === after ? '' : `said ${said ?? 'no number'}, not ${before === after ? before : `${before} or ${after}`}`
 }
 
