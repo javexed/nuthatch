@@ -1122,6 +1122,20 @@ export function buildApp(deps: Deps): Hono<Env> {
     })
   })
 
+  // A model tried on this site, for config_edit: two questions whose
+  // answers are known, looked up as the user. Takes a few minutes at most.
+  app.post('/api/v1/assistant/test', async (c) => {
+    const { user, assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    const reader: Reader = {
+      query: (query) => queryAs(user, query),
+      graph: (backend, host, service, hours) => graphAs(user, backend, host, service, hours),
+    }
+    const result = await assistant.test(user, sent, reader, c.req.raw.signal)
+    deps.store.audit(user, '', 'assistant model test', `${String(sent.model).slice(0, 200)}: ${result.ok ? 'right' : 'wrong'}`)
+    return c.json(result)
+  })
+
   // A question to the assistant: the answer comes as it is written, with
   // a line for each thing it looks at. It reads as the user, through the
   // same checks as the pages.

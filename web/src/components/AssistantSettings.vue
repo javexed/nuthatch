@@ -2,7 +2,7 @@
 // The assistant's settings, for config_edit: on or off, for whom, which
 // service it asks, where, which model, and the key. The key is kept on the server, never shown
 // again.
-import type { AssistantService, AssistantSettings, ModelInfo } from '@nuthatch/api'
+import type { AssistantService, AssistantSettings, ModelInfo, ModelTest } from '@nuthatch/api'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, useSession } from '../stores/session'
 
@@ -14,14 +14,8 @@ const ADDRESS: Record<AssistantService, string> = {
   openai: 'https://api.openai.com/v1',
 }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
-// From a comparison of Ollama models on a demo site (2026-11-30): qwen3:8b
-// looked things up every time and got the facts right; these did not
-// (wrong answers, made-up hosts, or minutes per answer). The rest are
-// untested.
-const RECOMMENDED = ['qwen3:8b']
-const POOR = ['qwen3.5:4b', 'gemma4:e4b', 'gemma4:e2b', 'granite4:tiny-h', 'granite3.3:8b', 'mistral:7b', 'qwen3-vl:4b', 'qwen3-vl:8b', 's1-mini']
 const GUIDE: Partial<Record<AssistantService, string>> = {
-  ollama: 'Green answered well in our tests, yellow is untested, red answered poorly or cannot look things up.',
+  ollama: 'Green did well in tests, yellow is untested, red did poorly or cannot look things up. Test tries the chosen model on this site.',
   anthropic: 'Opus answers best, Sonnet costs less, Haiku least.',
 }
 
@@ -36,6 +30,9 @@ const context = ref(16384)
 const key = ref('')
 const models = ref<string[]>([])
 const details = ref<ModelInfo[]>([])
+const tests = ref<Record<string, ModelTest>>({})
+const suggested = ref<{ name: string; gpu_gb?: number }[]>([])
+const testing = ref<AbortController | null>(null)
 const pullName = ref('')
 const pulling = ref<AbortController | null>(null)
 const pullStatus = ref('')
@@ -67,9 +64,13 @@ async function list() {
     const got = await api.assistantModels(service.value, url.value.trim(), key.value.trim() || undefined)
     models.value = got.models
     details.value = got.details ?? []
+    tests.value = got.tests ?? {}
+    suggested.value = got.suggested ?? []
   } catch {
     models.value = []
     details.value = []
+    tests.value = {}
+    suggested.value = []
   }
 }
 
@@ -81,19 +82,34 @@ const groups = computed(() => {
   const without = details.value.filter((d) => rating(d) === 'none')
   return { good, tools, poor, without }
 })
-/** A model's name as tested: no :latest, no -ctx12k of a copy with another context. */
-const base = (name: string) => name.replace(/:latest$/, '').replace(/-ctx\d+k$/, '')
+/** A test on this site goes first, then nuthatch's own rating. */
 function rating(d: ModelInfo): 'good' | 'untested' | 'poor' | 'none' {
   if (d.tools === false) return 'none'
-  if (RECOMMENDED.includes(base(d.name))) return 'good'
-  if (POOR.includes(base(d.name))) return 'poor'
-  return 'untested'
+  const here = tests.value[d.name]
+  if (here) return here.ok ? 'good' : 'poor'
+  return d.rating === 'good' ? 'good' : d.rating === 'poor' ? 'poor' : 'untested'
+}
+const tested = computed(() => tests.value[model.value])
+
+async function test() {
+  const name = model.value.trim()
+  if (name === '' || testing.value) return
+  const stop = new AbortController()
+  testing.value = stop
+  error.value = ''
+  try {
+    const result = await api.testModel(service.value, url.value.trim(), name, key.value.trim() || undefined, stop.signal)
+    tests.value = { ...tests.value, [name]: result }
+  } catch (err) {
+    if (!stop.signal.aborted) error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    testing.value = null
+  }
 }
 const chosen = computed(() => details.value.find((d) => d.name === model.value))
 const offerList = computed(() => service.value === 'ollama' && details.value.length > 0)
 const missing = computed(() => (offerList.value && model.value !== '' && !details.value.some((d) => d.name === model.value) ? model.value : ''))
-const notHere = computed(() => RECOMMENDED.filter((r) => !details.value.some((d) => d.name === r)))
-const shown = (d: ModelInfo) => (d.size ? `${d.name} · ${d.size}` : d.name)
+const shown = (d: ModelInfo) => [d.name, d.size, tests.value[d.name] ? 'tested here' : ''].filter(Boolean).join(' · ')
 
 async function pull() {
   const name = pullName.value.trim()
@@ -125,7 +141,10 @@ async function pull() {
   }
 }
 
-onBeforeUnmount(() => pulling.value?.abort())
+onBeforeUnmount(() => {
+  pulling.value?.abort()
+  testing.value?.abort()
+})
 
 async function save(removeKey = false) {
   busy.value = true
@@ -235,13 +254,21 @@ watch(on, (now) => {
       Context
       <input v-model.number="context" name="assistant-context" type="number" min="2048" max="262144" step="1024" required />
     </label>
+    <div v-if="model.trim() !== ''" class="wide test">
+      <button v-if="!testing" type="button" class="plain" :disabled="busy" @click="test">Test</button>
+      <button v-else type="button" class="plain" @click="testing.abort()">Stop</button>
+      <span v-if="testing" role="status">Testing {{ model }}…</span>
+      <span v-else-if="tested" role="status" :class="tested.ok ? 'right' : 'wrong'">
+        {{ tested.ok ? 'Right' : 'Wrong' }}, {{ tested.seconds }} s an answer<template v-for="c in tested.checks.filter((c) => !c.ok)" :key="c.question">; {{ c.question }}: {{ c.why }}</template>
+      </span>
+    </div>
     <p v-if="GUIDE[service]" class="wide guide">{{ GUIDE[service] }}</p>
     <div v-if="service === 'ollama'" class="wide pull">
       <label>
         Get a model
-        <input v-model="pullName" name="assistant-pull" autocomplete="off" list="assistant-suggested" :placeholder="notHere[0] ?? 'qwen3:8b'" :disabled="!!pulling" @keydown.enter.prevent="pull" />
+        <input v-model="pullName" name="assistant-pull" autocomplete="off" list="assistant-suggested" :placeholder="suggested[0]?.name ?? ''" :disabled="!!pulling" @keydown.enter.prevent="pull" />
         <datalist id="assistant-suggested">
-          <option v-for="r in notHere" :key="r" :value="r" />
+          <option v-for="r in suggested" :key="r.name" :value="r.name">{{ r.gpu_gb ? `${r.gpu_gb} GB` : '' }}</option>
         </datalist>
       </label>
       <button v-if="!pulling" type="button" :disabled="pullName.trim() === ''" @click="pull">Get</button>
@@ -284,6 +311,15 @@ watch(on, (now) => {
 .dot.poor, .dot.none, option.poor { --rated: var(--critical); }
 .dot { background: var(--rated); }
 option.good, option.untested, option.poor { color: var(--rated); }
+.test {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+.test .right { color: var(--ok); }
+.test .wrong { color: var(--critical); }
 .guide {
   margin: 0;
   color: var(--muted);

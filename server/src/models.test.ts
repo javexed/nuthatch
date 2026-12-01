@@ -259,3 +259,15 @@ describe('the assistant’s settings', () => {
     expect(spent).toEqual([1, 9, 3])
   })
 })
+
+describe('the shipped ratings', () => {
+  it('are read, and a copy with another context or :latest counts as the model', async () => {
+    const { rated, shippedRatings } = await import('./ratings.ts')
+    const { models, tested } = shippedRatings()
+    expect(tested).toMatch(/^\d{4}-\d\d-\d\d$/)
+    expect(models['qwen3:8b']?.rating).toBe('mixed')
+    expect(Object.values(models).every((m) => ['good', 'mixed', 'poor'].includes(m.rating))).toBe(true)
+    expect(rated('qwen3:8b-ctx12k')).toBe('qwen3:8b')
+    expect(rated('s1-mini:latest')).toBe('s1-mini')
+  })
+})

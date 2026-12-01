@@ -10,7 +10,7 @@
 // changes anything, the most that can do is a wrong answer.
 
 import Anthropic from '@anthropic-ai/sdk'
-import type { AssistantEvent, AssistantSettings, AssistantTurn, QueryAnswer } from '@nuthatch/api'
+import type { AssistantEvent, AssistantSettings, AssistantTurn, ModelTest, QueryAnswer } from '@nuthatch/api'
 import { thin, type Series } from './graphs.ts'
 import {
   CONTEXTS,
@@ -41,6 +41,7 @@ import {
 } from './models.ts'
 import { Refused, TABLES } from './policy.ts'
 import { Forbidden } from './query.ts'
+import { rated, shippedRatings } from './ratings.ts'
 import { RemoteError } from './remote.ts'
 import type { Store } from './store.ts'
 
@@ -87,6 +88,8 @@ export type Said = AssistantEvent
 
 /** How many requests to the model one answer may take. */
 const STEPS = 12
+/** How long a test waits for each answer. */
+const TEST_WAIT = 150_000
 /** How many turns, and how long each, the browser may send. */
 const TURNS = 40
 const TURN_TEXT = 20_000
@@ -291,15 +294,110 @@ export class Assistant {
     return { service, url, key }
   }
 
-  /** The models a service offers; from Ollama, with each one's size and
-   * whether it calls tools. */
-  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<{ models: string[]; details?: ModelInfo[] }> {
+  /** The models a service offers, with the tests run on this site; from
+   * Ollama, also each one's size, whether it calls tools, and its shipped
+   * rating. */
+  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<{ models: string[]; details?: ModelInfo[]; tests: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[] }> {
     const { service, url, key } = this.where(given)
+    const tests: Record<string, ModelTest> = {}
+    for (const [k, t] of Object.entries(this.tests())) if (k.startsWith(`${service} `)) tests[k.slice(service.length + 1)] = t
     if (service === 'ollama') {
-      const details = await ollamaDetails(url, key, signal)
-      return { models: details.map((d) => d.name), details }
+      const { models: ratings } = shippedRatings()
+      const details = (await ollamaDetails(url, key, signal)).map((d) => {
+        const r = ratings[rated(d.name)]
+        return { ...d, ...(r ? { rating: r.rating, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) } : {}) }
+      })
+      // Those rated good that this Ollama does not have, smallest first;
+      // while none is rated good, the mixed ones.
+      const have = new Set(details.map((d) => rated(d.name)))
+      const best = Object.values(ratings).some((r) => r.rating === 'good') ? 'good' : 'mixed'
+      const suggested = Object.entries(ratings)
+        .filter(([name, r]) => r.rating === best && !have.has(name))
+        .map(([name, r]) => ({ name, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) }))
+        .sort((a, b) => (a.gpu_gb ?? 99) - (b.gpu_gb ?? 99))
+      return { models: details.map((d) => d.name), details, tests, suggested }
     }
-    return { models: await listModels(service, url, key, signal) }
+    return { models: await listModels(service, url, key, signal), tests }
+  }
+
+  /** The tests run on this site, by "service model". */
+  private tests(): Record<string, ModelTest> {
+    try {
+      const kept = JSON.parse(this.store.pref('', 'assistant-tests') ?? '{}') as unknown
+      return kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? (kept as Record<string, ModelTest>) : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /**
+   * Tries a model on this site: two questions whose answers nuthatch
+   * knows (which hosts are down; how many services are critical), each
+   * to be looked up. Kept, so that the list shows how it did here.
+   */
+  async test(user: string, given: Record<string, unknown>, reader: Reader, signal: AbortSignal): Promise<ModelTest> {
+    const { service, url, key } = this.where(given)
+    const model = checkModel(given.model)
+    if (service === 'anthropic' && key === '') throw new Refused('no API key is set')
+    const use: Partial<Settings> = { service, url, key, model }
+    // Read before and after each question: a site changes while a model
+    // answers, and either answer is right.
+    const downNow = async () => new Set((await reader.query({ table: 'hosts', columns: ['name', 'state'] })).rows.filter((r) => r.state !== 0).map((r) => String(r.name)))
+    const criticalNow = async () => (await reader.query({ table: 'services', columns: ['host_name'], headers: ['Filter: state = 2'] })).rows.length
+
+    const ask = async (question: string): Promise<{ text: string; looked: number; error?: string; ms: number }> => {
+      const started = Date.now()
+      const stop = AbortSignal.any([signal, AbortSignal.timeout(TEST_WAIT)])
+      let text = ''
+      let looked = 0
+      let error: string | undefined
+      for await (const said of this.answer(user, [{ role: 'user', text: question }], undefined, reader, stop, () => undefined, use)) {
+        if (said.kind === 'text') text += said.text
+        else if (said.kind === 'tool') looked++
+        else if (said.kind === 'error') error = said.error
+      }
+      if (stop.aborted && !signal.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
+      if (signal.aborted) throw new Refused('stopped')
+      return { text, looked, ms: Date.now() - started, ...(error ? { error } : {}) }
+    }
+    const word = (name: string) => new RegExp(`(^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w-])`, 'i')
+    const checks: ModelTest['checks'] = []
+
+    const downBefore = await downNow()
+    const one = await ask('Which hosts are down or unreachable right now? Name each one, or say that none are.')
+    const downAfter = await downNow()
+    // Down all along must be named; none down at either time may be said.
+    const down = [...downBefore].filter((h) => downAfter.has(h))
+    const noneDown = downBefore.size === 0 || downAfter.size === 0
+    const wanted = down.slice(0, 10)
+    const missed = wanted.filter((h) => !word(h).test(one.text))
+    const saidNone = /\b(no hosts?|none of the hosts|none are|none)\b/i.test(one.text.slice(0, 80))
+    checks.push({
+      question: 'hosts down',
+      said: one.text.trim().slice(0, 300),
+      ok: !one.error && one.looked > 0 && (saidNone ? noneDown : missed.length === 0 && (down.length > 0 || /\bno\b|\bnone\b|\bzero\b/i.test(one.text) || !noneDown)),
+      why: one.error ?? (one.looked === 0 ? 'did not look it up' : saidNone ? (noneDown ? '' : 'said none are') : missed.length > 0 ? `missed ${missed.join(', ')}` : down.length === 0 && noneDown && !/\bno\b|\bnone\b|\bzero\b/i.test(one.text) ? 'did not say none are' : ''),
+    })
+
+    const criticalBefore = await criticalNow()
+    const two = await ask('How many services are critical right now? Answer with the number first.')
+    const criticalAfter = await criticalNow()
+    const first = /\b\d+\b/.exec(two.text.replace(/\b(19|20)\d\d-\d\d-\d\d\b/g, ''))?.[0]
+    const said = first !== undefined ? Number(first) : /\b(no|none|zero)\b/i.test(two.text) ? 0 : undefined
+    checks.push({
+      question: 'services critical',
+      said: two.text.trim().slice(0, 300),
+      ok: !two.error && two.looked > 0 && (said === criticalBefore || said === criticalAfter),
+      why: two.error ?? (two.looked === 0 ? 'did not look it up' : said === criticalBefore || said === criticalAfter ? '' : `said ${said ?? 'no number'}, not ${criticalBefore === criticalAfter ? criticalBefore : `${criticalBefore} or ${criticalAfter}`}`),
+    })
+
+    const result: ModelTest = { ok: checks.every((c) => c.ok), at: Math.floor(Date.now() / 1000), seconds: Math.round((one.ms + two.ms) / 2000), checks }
+    const all = this.tests()
+    all[`${service} ${model}`] = result
+    // The newest 200.
+    const kept = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 200)
+    this.store.setPref('', 'assistant-tests', JSON.stringify(Object.fromEntries(kept)))
+    return result
   }
 
   /** Has the Ollama named fetch a model: its progress as it comes. */
@@ -320,9 +418,10 @@ export class Assistant {
     reader: Reader,
     signal: AbortSignal,
     spent: (steps: number, input: number, output: number) => void,
+    use: Partial<Settings> = {},
   ): AsyncGenerator<Said> {
     const messages = conversation(turns, about)
-    const settings = this.settings()
+    const settings = { ...this.settings(), ...use }
     if (settings.service === 'anthropic' && settings.key === '') {
       yield { kind: 'error', error: 'no API key is set' }
       return

@@ -209,6 +209,23 @@ describe('the assistant over HTTP', () => {
     expect(store.auditTail(5).some((row) => row.action === 'assistant key')).toBe(true)
   })
 
+  it('tries a model on the site, with questions whose answers it knows, and keeps how it did', async () => {
+    const look = (id: string, table: string) => ({ content: [{ type: 'tool_use', id, name: 'livestatus_query', input: { table, columns: ['name'] } }] as Block[], stop: 'tool_use' })
+    const say = (text: string) => ({ content: [{ type: 'text', text }] as Block[], stop: 'end_turn' })
+    // The site: web1 up, one critical service (the fake backend's one row).
+    const { call, store } = site(scripted(look('a', 'hosts'), say('No hosts are down.'), look('b', 'services'), say('1 service is critical: web1.'), say('None are down.'), say('3')))
+    expect((await call('PUT', '/api/v1/assistant/key', 'ann', { key: 'test-key-not-real-0123456789' })).status).toBe(200)
+    expect((await call('POST', '/api/v1/assistant/test', 'ops', { model: 'claude-opus-5-5' })).status).toBe(403)
+    const right = await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-opus-5-5' })).json()
+    expect(right).toMatchObject({ ok: true, checks: [{ question: 'hosts down', ok: true }, { question: 'services critical', ok: true }] })
+    // Answered without looking: wrong, whatever it said.
+    const guessed = await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-sonnet-5-5' })).json()
+    expect(guessed).toMatchObject({ ok: false, checks: [{ ok: false, why: 'did not look it up' }, { ok: false, why: 'did not look it up' }] })
+    const kept = JSON.parse(store.pref('', 'assistant-tests') ?? '{}')
+    expect(Object.keys(kept).sort()).toEqual(['anthropic claude-opus-5-5', 'anthropic claude-sonnet-5-5'])
+    expect(store.auditTail(5).some((row) => row.action === 'assistant model test')).toBe(true)
+  })
+
   it('has its service, address and model set by config_edit only, the key never shown', async () => {
     const { call, store } = site(scripted())
     expect((await call('GET', '/api/v1/assistant/settings', 'ops')).status).toBe(403)
