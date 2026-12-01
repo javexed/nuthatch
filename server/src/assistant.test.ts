@@ -1,7 +1,7 @@
 import type { QueryAnswer } from '@nuthatch/api'
 import { describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
-import { Assistant, type Reader, conversation, describe as describeTool, fit, run } from './assistant.ts'
+import { Assistant, judgeCount, judgeHosts, type Reader, conversation, describe as describeTool, fit, run } from './assistant.ts'
 import { type Send, type Streamed, anthropicModel } from './models.ts'
 import { Limiter } from './auth.ts'
 import type { Backend } from './backend.ts'
@@ -235,17 +235,31 @@ describe('the assistant over HTTP', () => {
     // The site: web1 up, one critical service. Named as down while up:
     // wrong. A number written before looking is not the answer.
     const { call, store } = site(
-      scripted(look('a', 'hosts'), say('web1 is down; no others are.'), look('b', 'services', 'Let me count 2 things.'), say('1 is critical.'), look('c', 'hosts'), say('None. All hosts (web1) are UP.'), look('d', 'services'), say('1')),
+      scripted(
+        look('a', 'hosts'),
+        say('web1 is down; no others are.'),
+        look('b', 'services', 'Let me count 2 things.'),
+        say('1 is critical.'),
+        look('c', 'hosts'),
+        say('None. All hosts (web1) are UP.'),
+        look('d', 'services'),
+        say('1'),
+        { content: [], stop: 'refusal' },
+        { content: [], stop: 'refusal' },
+      ),
     )
     expect((await call('PUT', '/api/v1/assistant/key', 'ann', { key: 'test-key-not-real-0123456789' })).status).toBe(200)
     const scored = await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-opus-5-5' })).json()
-    expect(scored).toMatchObject({ ok: false, checks: [{ ok: false, why: 'named web1, not down' }, { ok: true }] })
+    expect(scored).toMatchObject({ ok: false, checks: [{ ok: false, why: 'did not answer as asked: "no others are"' }, { ok: true }] })
     // Opening with none, then listing the hosts that are up: right.
     expect(await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-haiku-5-5' })).json()).toMatchObject({ ok: true })
+    // The model's own failure (it declines) is kept, as wrong.
+    const declined = await (await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-opus-5-1' })).json()
+    expect(declined).toMatchObject({ ok: false, checks: [{ why: 'the model declined to answer this' }, { why: 'the model declined to answer this' }] })
     // The service failing (here: the script runs out) is refused, not kept.
     const failed = await call('POST', '/api/v1/assistant/test', 'ann', { model: 'claude-sonnet-5-5' })
     expect(failed.status).toBe(400)
-    expect(Object.keys(JSON.parse(store.pref('', 'assistant-tests') ?? '{}')).sort()).toEqual(['anthropic claude-haiku-5-5', 'anthropic claude-opus-5-5'])
+    expect(Object.keys(JSON.parse(store.pref('', 'assistant-tests') ?? '{}')).sort()).toEqual(['anthropic claude-haiku-5-5', 'anthropic claude-opus-5-1', 'anthropic claude-opus-5-5'])
     // A key typed for a plain-http address elsewhere is not sent.
     const plain = await call('POST', '/api/v1/assistant/test', 'ann', { service: 'openai', url: 'http://llm.example.com/v1', model: 'gpt-x', key: 'sk-not-real-000000' })
     expect(plain.status).toBe(400)
@@ -299,3 +313,44 @@ describe('the assistant over HTTP', () => {
   })
 })
 
+
+describe('scoring a model test', () => {
+  const site = (down: string[]) => ({ all: new Set(['web1', 'web2', 'db1', 'router']), down: new Set(down) })
+  it('takes the hosts down as names or none, and nothing else', () => {
+    const one = site(['web1'])
+    const none = site([])
+    expect(judgeHosts('web1', one, one)).toBe('')
+    expect(judgeHosts('- `web1` (DOWN)', one, one)).toBe('')
+    expect(judgeHosts('web1 is down.', one, one)).toBe('')
+    expect(judgeHosts('None', none, none)).toBe('')
+    expect(judgeHosts('No hosts are down or unreachable right now.', none, none)).toBe('')
+    expect(judgeHosts('None. All hosts are up.', none, none)).toBe('')
+    // Wrong.
+    expect(judgeHosts('None', one, one)).toBe('said none are')
+    expect(judgeHosts('web1, db1', one, one)).toBe('named db1, not down')
+    expect(judgeHosts('web2', one, one)).toBe('missed web1')
+    expect(judgeHosts('srv-ghost', none, none)).toBe('did not answer as asked: "srv-ghost"')
+    expect(judgeHosts('None of the hosts except web1 are down.', none, none)).toMatch(/^did not answer as asked/)
+    expect(judgeHosts('No. web1 is down', none, none)).toBe('said none, and named hosts')
+    // Not as asked, so not judged right, whatever is in it.
+    expect(judgeHosts('No hosts are unreachable; web1 is down.', one, one)).toBe('said none, and named hosts')
+    expect(judgeHosts('web1 is DOWN. The other hosts are UP.', one, one)).toMatch(/^did not answer as asked/)
+    // Changed meanwhile: either is right; down all along must be named.
+    expect(judgeHosts('None', one, none)).toBe('')
+    expect(judgeHosts('web1', one, none)).toBe('')
+    expect(judgeHosts('web1', site(['web1', 'web2']), site(['web1', 'web2']))).toBe('missed web2')
+    // A host named like a word: only as a name.
+    expect(judgeHosts('router', site(['router']), site(['router']))).toBe('')
+  })
+
+  it('takes the count as the first number that is no date or time', () => {
+    expect(judgeCount('3', 3, 3)).toBe('')
+    expect(judgeCount('**3**', 3, 3)).toBe('')
+    expect(judgeCount('As of 2026-12-01T14:05:00Z, 3 services are critical', 3, 3)).toBe('')
+    expect(judgeCount('At 14:05, 3.', 3, 3)).toBe('')
+    expect(judgeCount('None', 0, 0)).toBe('')
+    expect(judgeCount('2', 3, 2)).toBe('')
+    expect(judgeCount('1', 7, 7)).toBe('said 1, not 7')
+    expect(judgeCount('many', 3, 4)).toBe('said no number, not 3 or 4')
+  })
+})

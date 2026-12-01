@@ -2,7 +2,7 @@
 """How Ollama models do as nuthatch's assistant: the ratings of
 server/src/model-ratings.json.
 
-    dev/assistant-bench [--runs 3] [--write] MODEL...
+    dev/assistant-bench [--runs 10] [--write] MODEL...
 
 Needs `dev/up naemon` and `dev/up checkd` running, and the models pulled
 into the Ollama at $OLLAMA (http://127.0.0.1:11434 when not set). Starts a
@@ -71,7 +71,7 @@ def rated(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("models", nargs="+")
     args = parser.parse_args()

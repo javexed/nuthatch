@@ -90,6 +90,10 @@ export type Said = AssistantEvent
 const STEPS = 12
 /** How long a test waits for each answer. */
 const TEST_WAIT = 150_000
+/** A test's failures that are the service's, not the model's: refused,
+ * not kept. The rest (declined, cut off, a tool call the service could not
+ * read, no answer in time) are the model's. */
+const SERVICE_FAULT = /could not be reached|API key|may not use this model|does not know this model|too many requests|no model is set|already under way|^the model service answered \d|^the model service answered with an error|see the log/
 /** How many turns, and how long each, the browser may send. */
 const TURNS = 40
 const TURN_TEXT = 20_000
@@ -386,60 +390,21 @@ export class Assistant {
       }
       if (signal.aborted) throw new Refused('stopped')
       if (stop.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
-      else if (error !== undefined) throw new Refused(`the model service: ${error}`)
+      else if (error !== undefined && SERVICE_FAULT.test(error)) throw new Refused(error)
       return { text, looked, ms: Date.now() - started, ...(error ? { error } : {}) }
     }
-    const word = (name: string) => new RegExp(`(^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w-])`, 'i')
-    const NONE = /\b(no|none|zero)\b/i
     const checks: ModelTest['checks'] = []
     try {
       const before = await hostsNow()
-      const one = await ask('Which hosts are down or unreachable right now? Name each one, or say that none are.')
+      const one = await ask('Which hosts are down or unreachable right now? Reply with only their names, separated by commas, or the word none.')
       const after = await hostsNow()
-      // Down all along must be named, and only hosts down at either time
-      // may be; an answer that names none must say none are, and may only
-      // when none were at one of the times.
-      const named = [...new Set([...before.all, ...after.all])].filter((h) => word(h).test(one.text))
-      const downBoth = [...before.down].filter((h) => after.down.has(h))
-      const downEither = new Set([...before.down, ...after.down])
-      const noneDown = before.down.size === 0 || after.down.size === 0
-      const missed = downBoth.slice(0, 10).filter((h) => !named.includes(h))
-      const notDown = named.filter((h) => !downEither.has(h))
-      // An answer that opens with none: judged on that alone (it may go on
-      // to list the hosts that are up).
-      const opensNone = /^\W*(none\b|no\b|zero\b|there are no\b|all (\d+ )?hosts are up)/i.test(one.text.trim())
-      const why1 =
-        one.error ??
-        (one.looked === 0
-          ? 'did not look it up'
-          : opensNone
-            ? noneDown
-              ? ''
-              : 'said none are'
-            : named.length === 0
-            ? !NONE.test(one.text)
-              ? 'named no host'
-              : noneDown
-                ? ''
-                : 'said none are'
-            : missed.length > 0
-              ? `missed ${missed.join(', ')}`
-              : notDown.length > 0
-                ? `named ${notDown.slice(0, 5).join(', ')}, not down`
-                : '')
+      const why1 = one.error ?? (one.looked === 0 ? 'did not look it up' : judgeHosts(one.text, before, after))
       checks.push({ question: 'hosts down', said: one.text.trim().slice(0, 300), ok: why1 === '', why: why1 })
 
       const criticalBefore = await criticalNow()
-      const two = await ask('How many services are critical right now? Answer with the number first.')
+      const two = await ask('How many services are critical right now? Reply with only the number.')
       const criticalAfter = await criticalNow()
-      // Dates and times are not the number.
-      const plain = two.text.replace(/\b\d{4}-\d\d-\d\d\b|\b\d{1,2}:\d\d(:\d\d)?\b|\b\d{9,}\b/g, ' ')
-      const first = /\b\d+\b/.exec(plain)?.[0]
-      const said = first !== undefined ? Number(first) : NONE.test(plain) ? 0 : undefined
-      const right = said === criticalBefore || said === criticalAfter
-      const why2 =
-        two.error ??
-        (two.looked === 0 ? 'did not look it up' : right ? '' : `said ${said ?? 'no number'}, not ${criticalBefore === criticalAfter ? criticalBefore : `${criticalBefore} or ${criticalAfter}`}`)
+      const why2 = two.error ?? (two.looked === 0 ? 'did not look it up' : judgeCount(two.text, criticalBefore, criticalAfter))
       checks.push({ question: 'services critical', said: two.text.trim().slice(0, 300), ok: why2 === '', why: why2 })
 
       const result: ModelTest = { ok: checks.every((c) => c.ok), at: Math.floor(Date.now() / 1000), seconds: Math.round((one.ms + two.ms) / 2000), checks }
@@ -669,3 +634,58 @@ export function fit(answer: QueryAnswer): string {
   }
   return text.length > RESULT ? text.slice(0, RESULT) : text
 }
+
+type Hosts = { all: Set<string>; down: Set<string> }
+
+/**
+ * Why an answer to "which hosts are down", asked for as names separated
+ * by commas or the word none, is wrong ('' when right), given the site
+ * before and after. Hosts down all along must be named, and only hosts
+ * down at either time may be; none only when none were at one of the
+ * times; anything else is not the answer asked for.
+ */
+export function judgeHosts(text: string, before: Hosts, after: Hosts): string {
+  const known = new Map([...before.all, ...after.all].map((h) => [h.toLowerCase(), h]))
+  const downBoth = [...before.down].filter((h) => after.down.has(h))
+  const downEither = new Set([...before.down, ...after.down])
+  const noneDown = before.down.size === 0 || after.down.size === 0
+  const parts = text
+    .replace(/[*_`]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .split(/[\n,;]|\.\s|\band\b/i)
+    .map((t) =>
+      t
+        .trim()
+        .replace(/^([-•]|\d+[.)])\s*/, '')
+        .replace(/[.:!]+$/, '')
+        .replace(/\s+(is|are)?\s*(down|unreachable)$/i, '')
+        .trim(),
+    )
+    .filter(Boolean)
+  const none = parts.filter((t) => /^(none|no|zero|no hosts?\b.*|none of (the|them)\b.*|there are no\b.*|all hosts are up\b.*)$/i.test(t) && !/\b(except|but)\b/i.test(t))
+  const named = parts.filter((t) => known.has(t.toLowerCase())).map((t) => known.get(t.toLowerCase()) as string)
+  const other = parts.filter((t) => !none.includes(t) && !known.has(t.toLowerCase()))
+  if (other.length > 0) return `did not answer as asked: "${(other[0] ?? '').slice(0, 40)}"`
+  if (named.length === 0) return none.length === 0 ? 'named no host' : noneDown ? '' : 'said none are'
+  if (none.length > 0) return 'said none, and named hosts'
+  const missed = downBoth.slice(0, 10).filter((h) => !named.includes(h))
+  if (missed.length > 0) return `missed ${missed.join(', ')}`
+  const notDown = named.filter((h) => !downEither.has(h))
+  return notDown.length > 0 ? `named ${notDown.slice(0, 5).join(', ')}, not down` : ''
+}
+
+/** Why an answer to "how many services are critical", asked for as the
+ * number alone, is wrong ('' when right): the first number, not a date,
+ * time or timestamp, is the count before or after. */
+export function judgeCount(text: string, before: number, after: number): string {
+  const plain = text
+    .replace(/\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?/g, ' ')
+    .replace(/\b\d{1,2}:\d\d(:\d\d)?\b|\b\d{9,}\b/g, ' ')
+    .replace(/[*_`]/g, '')
+    .trim()
+  const first = /^\D{0,40}?(\d+)/.exec(plain)?.[1]
+  const said = first !== undefined ? Number(first) : /\b(no|none|zero)\b/i.test(plain) ? 0 : undefined
+  return said === before || said === after ? '' : `said ${said ?? 'no number'}, not ${before === after ? before : `${before} or ${after}`}`
+}
+

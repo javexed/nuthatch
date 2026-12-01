@@ -43,8 +43,11 @@ The model field suggests the models the service lists.
   suggests the green ones not there yet, with the GPU memory each needs;
   a model is gigabytes, and leaving the page stops it.
 - **Test** tries the chosen model on this site: it asks which hosts are
-  down and how many services are critical, answers nuthatch knows, and
-  checks that the model looked them up and got them right. It takes
+  down (names, or none) and how many services are critical (the number
+  alone), answers nuthatch reads too, before and after, and checks that
+  the model looked them up, answered as asked, and got them right. A
+  failure of the service (unreachable, a key refused) is said, and not
+  held against the model. It takes
   under a minute for a good model, a few for a slow one. A model tested
   here is green or red by that test, whatever the list below says. Small
   local models follow the instructions less closely than Claude: they may
@@ -102,24 +105,26 @@ most that can do is a misleading answer.
 
 ## Models that do well
 
-How Ollama models did on the demo site with `dev/assistant-bench`, three
-runs each of the Test above (the ratings the list's colours come from,
+How Ollama models did on the demo site with `dev/assistant-bench`, runs
+of the Test above (the ratings the list's colours come from,
 in `server/src/model-ratings.json`). GPU memory is what the model needs
 to run on the GPU alone; with less, Ollama runs part of it on the CPU,
 right but slower.
 
 | Model | GPU memory | Right | Time per answer | Rating |
 |---|---|---|---|---|
-| `ornith:9b` | 9 GB | 7 of 10 | about 12 s | right sometimes |
-| `qwen3:8b` | 8 GB | 1 of 10 | about 4 s | poor: says none are down when some are, miscounts |
+| `qwen3:8b` | 8 GB | 8 of 10 | about 3 s | right sometimes |
+| `ornith:9b` | 9 GB | 7 of 10 | about 14 s | right sometimes |
 | `qwen3.5:9b` | 10 GB | 0 of 5 | about 12 s | poor |
 | `qwen3.5:4b`, `gemma4:e4b`, `granite4:tiny-h` | 6 to 10 GB | 0 of 3 | under 10 s | poor: wrong counts |
 | `mistral:7b`, `granite3.3:8b`, `gemma4:e2b` | 7 to 8 GB | 0 of 3 | under 10 s | poor: looked nothing up |
 | `qwen3-vl:8b` | 9 GB | 0 of 3 | no answer in 150 s | poor |
 
-Tested on 2026-12-01 with an 8 GB GPU. No model that fits 8 GB was
-right every time: they explain one host or service well, and miscount
-across a whole site now and then. Larger models (16 GB and more) are not
+Tested on 2026-12-01 with an 8 GB GPU while the demo site's problems
+came and went: the first two ten runs each, the rest three or five, all
+wrong. No model that fits 8 GB was right every time: they did well while
+few things were wrong, and on a busy site said none were down when some
+were, or miscounted. Larger models (16 GB and more) are not
 rated yet, nor the families that need a newer Ollama than 0.32 (bonsai-2,
 mimo, nimble, nemotron-3.5), nor Claude; Test rates any of them on a
 site.
