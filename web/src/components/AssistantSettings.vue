@@ -14,12 +14,14 @@ const ADDRESS: Record<AssistantService, string> = {
   openai: 'https://api.openai.com/v1',
 }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
-// Ollama models that answered well in a comparison on a demo site
-// (2026-11-30): qwen3:8b looked things up every time and got the facts
-// right; the larger qwen3 models are the same family, for more memory.
-const RECOMMENDED = ['qwen3:8b', 'qwen3:14b', 'qwen3:32b']
+// From a comparison of Ollama models on a demo site (2026-11-30): qwen3:8b
+// looked things up every time and got the facts right; these did not
+// (wrong answers, made-up hosts, or minutes per answer). The rest are
+// untested.
+const RECOMMENDED = ['qwen3:8b']
+const POOR = ['qwen3.5:4b', 'gemma4:e4b', 'gemma4:e2b', 'granite4:tiny-h', 'granite3.3:8b', 'mistral:7b', 'qwen3-vl:4b', 'qwen3-vl:8b', 's1-mini']
 const GUIDE: Partial<Record<AssistantService, string>> = {
-  ollama: 'qwen3:8b answered best in our tests and fits 8 GB of GPU memory; qwen3:14b and qwen3:32b need about 12 and 24 GB. Models without tools make answers up.',
+  ollama: 'Green answered well in our tests, yellow is untested, red answered poorly or cannot look things up.',
   anthropic: 'Opus answers best, Sonnet costs less, Haiku least.',
 }
 
@@ -73,12 +75,21 @@ async function list() {
 
 /** Ollama's models, sorted into those to use, those that call tools, and those that cannot. */
 const groups = computed(() => {
-  const rank = (d: ModelInfo) => RECOMMENDED.indexOf(d.name.replace(/:latest$/, ''))
-  const good = details.value.filter((d) => rank(d) >= 0).sort((a, b) => rank(a) - rank(b))
-  const tools = details.value.filter((d) => d.tools !== false && !good.includes(d))
-  const without = details.value.filter((d) => d.tools === false && !good.includes(d))
-  return { good, tools, without }
+  const good = details.value.filter((d) => rating(d) === 'good')
+  const tools = details.value.filter((d) => rating(d) === 'untested')
+  const poor = details.value.filter((d) => rating(d) === 'poor')
+  const without = details.value.filter((d) => rating(d) === 'none')
+  return { good, tools, poor, without }
 })
+/** A model's name as tested: no :latest, no -ctx12k of a copy with another context. */
+const base = (name: string) => name.replace(/:latest$/, '').replace(/-ctx\d+k$/, '')
+function rating(d: ModelInfo): 'good' | 'untested' | 'poor' | 'none' {
+  if (d.tools === false) return 'none'
+  if (RECOMMENDED.includes(base(d.name))) return 'good'
+  if (POOR.includes(base(d.name))) return 'poor'
+  return 'untested'
+}
+const chosen = computed(() => details.value.find((d) => d.name === model.value))
 const offerList = computed(() => service.value === 'ollama' && details.value.length > 0)
 const missing = computed(() => (offerList.value && model.value !== '' && !details.value.some((d) => d.name === model.value) ? model.value : ''))
 const notHere = computed(() => RECOMMENDED.filter((r) => !details.value.some((d) => d.name === r)))
@@ -190,19 +201,25 @@ watch(on, (now) => {
     </label>
     <label>
       Model
-      <select v-if="offerList" v-model="model" name="assistant-model" required>
+      <span v-if="offerList" class="rated">
+      <span v-if="chosen" class="dot" :class="rating(chosen)" aria-hidden="true"></span>
+      <select v-model="model" name="assistant-model" required>
         <option value="" disabled>choose</option>
         <option v-if="missing" :value="missing">{{ missing }} (not on Ollama)</option>
         <optgroup v-if="groups.good.length" label="Recommended">
-          <option v-for="d in groups.good" :key="d.name" :value="d.name">{{ shown(d) }}</option>
+          <option v-for="d in groups.good" :key="d.name" :value="d.name" class="good">{{ shown(d) }}</option>
         </optgroup>
-        <optgroup v-if="groups.tools.length" label="Calls tools">
-          <option v-for="d in groups.tools" :key="d.name" :value="d.name">{{ shown(d) }}</option>
+        <optgroup v-if="groups.tools.length" label="Untested">
+          <option v-for="d in groups.tools" :key="d.name" :value="d.name" class="untested">{{ shown(d) }}</option>
+        </optgroup>
+        <optgroup v-if="groups.poor.length" label="Poor">
+          <option v-for="d in groups.poor" :key="d.name" :value="d.name" class="poor">{{ shown(d) }}</option>
         </optgroup>
         <optgroup v-if="groups.without.length" label="Without tools">
-          <option v-for="d in groups.without" :key="d.name" :value="d.name" disabled>{{ shown(d) }}</option>
+          <option v-for="d in groups.without" :key="d.name" :value="d.name" class="poor" disabled>{{ shown(d) }}</option>
         </optgroup>
       </select>
+      </span>
       <input v-else v-model="model" name="assistant-model" autocomplete="off" required list="assistant-models" @focus="models.length === 0 && list()" />
       <datalist id="assistant-models">
         <option v-for="m in models" :key="m" :value="m" />
@@ -247,6 +264,26 @@ watch(on, (now) => {
 </template>
 
 <style scoped>
+.rated {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+.rated select {
+  flex: 1;
+  min-width: 0;
+}
+.dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  flex: none;
+}
+.dot.good, option.good { --rated: var(--ok); }
+.dot.untested, option.untested { --rated: var(--warning); }
+.dot.poor, .dot.none, option.poor { --rated: var(--critical); }
+.dot { background: var(--rated); }
+option.good, option.untested, option.poor { color: var(--rated); }
 .guide {
   margin: 0;
   color: var(--muted);

@@ -126,6 +126,7 @@ test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
   await login(page, 'admin')
   const details = [
     { name: 'mistral:7b', size: '7.2B', tools: true },
+    { name: 'nimble-v3:9b', size: '9B', tools: true },
     { name: 'moondream:latest', size: '1B', tools: false },
     { name: 'qwen3:8b', size: '8.2B', tools: true },
   ]
@@ -142,14 +143,18 @@ test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
   const on = card.getByRole('switch', { name: 'On' })
   if (!(await on.isChecked())) await on.check()
   await card.getByLabel('Service').selectOption('ollama')
-  const model = card.getByRole('combobox', { name: 'Model' })
+  const model = card.getByRole('combobox', { name: 'Model', exact: true })
   await expect(model.locator('optgroup[label="Recommended"] option')).toHaveText(['qwen3:8b · 8.2B'])
-  await expect(model.locator('optgroup[label="Calls tools"] option')).toHaveText(['mistral:7b · 7.2B'])
+  await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['nimble-v3:9b · 9B'])
+  // Tested and found poor: can be chosen, shown red.
+  await expect(model.locator('optgroup[label="Poor"] option')).toHaveText(['mistral:7b · 7.2B'])
+  await model.selectOption('qwen3:8b')
+  await expect(card.locator('.dot.good')).toBeVisible()
   // One that cannot call tools is shown, but cannot be chosen.
   await expect(model.locator('optgroup[label="Without tools"] option')).toBeDisabled()
   await card.getByLabel('Get a model').fill('qwen3:14b')
   await card.getByRole('button', { name: 'Get' }).click()
-  await expect(model.locator('optgroup[label="Recommended"] option')).toHaveText(['qwen3:8b · 8.2B', 'qwen3:14b · 14.8B'])
+  await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['nimble-v3:9b · 9B', 'qwen3:14b · 14.8B'])
   expect(pulled).toBe('qwen3:14b')
   await expect(card.getByLabel('Get a model')).toHaveValue('')
   await fits(page)
