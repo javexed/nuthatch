@@ -1097,11 +1097,29 @@ export function buildApp(deps: Deps): Hono<Env> {
   app.post('/api/v1/assistant/models', async (c) => {
     const { assistant } = await assistantAdmin(c)
     try {
-      return c.json({ models: await assistant.offered(await body(c), c.req.raw.signal) })
+      return c.json(await assistant.offered(await body(c), c.req.raw.signal))
     } catch (err) {
       if (err instanceof ModelError) throw new Refused(failure(err))
       throw err
     }
+  })
+
+  // Ollama fetches a model, for config_edit: its progress as it comes. A
+  // model is gigabytes: stopped when the page goes.
+  app.post('/api/v1/assistant/pull', async (c) => {
+    const { user, assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    const progress = assistant.pull(sent, sent.name, c.req.raw.signal)
+    deps.store.audit(user, '', 'assistant model pull', String(sent.name).slice(0, 200))
+    return streamSSE(c, async (stream) => {
+      try {
+        for await (const step of progress) await stream.writeSSE({ event: 'progress', data: JSON.stringify({ kind: 'progress', ...step }) })
+        await stream.writeSSE({ event: 'done', data: JSON.stringify({ kind: 'done' }) })
+        deps.store.audit(user, '', 'assistant model pulled', String(sent.name).slice(0, 200))
+      } catch (err) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ kind: 'error', error: err instanceof ModelError ? failure(err) : err instanceof Error ? err.message : String(err) }) })
+      }
+    })
   })
 
   // A question to the assistant: the answer comes as it is written, with

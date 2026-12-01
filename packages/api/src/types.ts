@@ -64,6 +64,16 @@ export interface AssistantState {
 /** Which model service the assistant asks. */
 export type AssistantService = 'anthropic' | 'ollama' | 'openai'
 
+/** A model a service offers; from Ollama, its size and whether it calls tools. */
+export interface ModelInfo {
+  name: string
+  size?: string
+  tools?: boolean
+}
+
+/** A step of Ollama fetching a model. */
+export type PullEvent = { kind: 'progress'; status: string; total?: number; completed?: number } | { kind: 'done' } | { kind: 'error'; error: string }
+
 /** The assistant's settings, as the Config page is told them (config_edit). */
 export interface AssistantSettings {
   /** Turned on. */

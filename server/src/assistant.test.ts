@@ -214,6 +214,10 @@ describe('the assistant over HTTP', () => {
     expect((await call('GET', '/api/v1/assistant/settings', 'ops')).status).toBe(403)
     expect((await call('PUT', '/api/v1/assistant/settings', 'ops', { service: 'ollama', model: 'qwen3:8b' })).status).toBe(403)
     expect((await call('POST', '/api/v1/assistant/models', 'ops', { service: 'ollama' })).status).toBe(403)
+    expect((await call('POST', '/api/v1/assistant/pull', 'ops', { service: 'ollama', name: 'qwen3:8b' })).status).toBe(403)
+    // Fetched from Ollama only, and only a model's name.
+    expect((await call('POST', '/api/v1/assistant/pull', 'ann', { service: 'openai', url: 'https://api.example.com/v1', name: 'gpt-x' })).status).toBe(400)
+    expect((await call('POST', '/api/v1/assistant/pull', 'ann', { service: 'ollama', name: '../x y' })).status).toBe(400)
     expect(await (await call('GET', '/api/v1/assistant/settings', 'ann')).json()).toMatchObject({ service: 'anthropic', model: 'claude-opus-5-5', key: false })
 
     const put = await call('PUT', '/api/v1/assistant/settings', 'ann', { service: 'openai', url: 'https://api.example.com/v1', model: 'gpt-x', key: 'test-key-not-real-000' })

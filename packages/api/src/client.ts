@@ -4,7 +4,7 @@
 // CSRF value with every request that changes something. Given a token
 // (the phone app), it sends that instead and needs neither.
 
-import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins } from './types.ts'
+import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, PullEvent } from './types.ts'
 
 /** How long the stream of events may say nothing before it is opened anew. */
 export const EVENTS_SILENCE = 40_000
@@ -374,8 +374,37 @@ export class Client {
   }
 
   /** The models a service offers, for picking one (config_edit). */
-  assistantModels(service: AssistantService, url: string, key?: string): Promise<{ models: string[] }> {
+  assistantModels(service: AssistantService, url: string, key?: string): Promise<{ models: string[]; details?: ModelInfo[] }> {
     return this.call('POST', '/api/v1/assistant/models', { service, url, ...(key ? { key } : {}) })
+  }
+
+  /** Has Ollama fetch a model (config_edit): its progress to `onEvent`, until done or failed. */
+  async pullModel(url: string, name: string, onEvent: (event: PullEvent) => void, signal: AbortSignal): Promise<void> {
+    const answer = await this.fetch(this.base + '/api/v1/assistant/pull', {
+      method: 'POST',
+      headers: { ...this.headers(true), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ service: 'ollama', url, name }),
+      credentials: this.token ? 'omit' : 'same-origin',
+      signal,
+    })
+    if (!answer.ok || !answer.body) {
+      let message = `the server answered ${answer.status}`
+      try {
+        message = ((await answer.json()) as { error?: string }).error ?? message
+      } catch {
+        // Not JSON.
+      }
+      throw new ApiError(answer.status, message)
+    }
+    const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      const parsed = parseEvents(buffer + (value ?? '').replace(/\r\n/g, '\n'))
+      buffer = parsed.rest
+      for (const { data } of parsed.events) onEvent(JSON.parse(data) as PullEvent)
+    }
   }
 
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Assistant, type Reader } from './assistant.ts'
-import { type Model, type Request, type Settings, checkUrl, keyMayGo, listModels, ollamaModel, openaiModel } from './models.ts'
+import { type Model, type Request, type Settings, checkUrl, keyMayGo, listModels, ollamaDetails, ollamaModel, openaiModel, pullModel } from './models.ts'
 import { Store } from './store.ts'
 
 /** A fetch that answers from a script, and remembers what it was sent. */
@@ -136,6 +136,43 @@ describe('OpenAI-compatible', () => {
       { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'livestatus_query', arguments: '{"table":"hosts"}' } }] },
       { role: 'tool', tool_call_id: 'c1', content: 'no' },
     ])
+  })
+})
+
+describe('Ollama\'s models', () => {
+  it('are listed with their size and whether they call tools', async () => {
+    const asked: string[] = []
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`)
+      if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', details: { parameter_size: '8.2B' } }, { name: 'mistral:7b' }, { name: 'bad name' }, { name: 'gone:1b' }] }))
+      const model = JSON.parse(String(init?.body)).model
+      if (model === 'gone:1b') return new Response('not found', { status: 404 })
+      return new Response(JSON.stringify({ capabilities: model === 'qwen3:8b' ? ['completion', 'tools'] : ['completion'] }))
+    }) as typeof fetch
+    expect(await ollamaDetails('http://127.0.0.1:11434', '', signal(), fetcher)).toEqual([
+      { name: 'gone:1b' },
+      { name: 'mistral:7b', tools: false },
+      { name: 'qwen3:8b', size: '8.2B', tools: true },
+    ])
+    expect(asked).toContain('POST http://127.0.0.1:11434/api/show {"model":"qwen3:8b"}')
+  })
+
+  it('are pulled, the progress said as it comes, and a refusal said', async () => {
+    const lines = ['{"status":"pulling manifest"}', '{"status":"pulling a1b2","total":100,"completed":40}', '{"status":"success"}'].join('\n') + '\n'
+    let sent = ''
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      sent = `${url} ${init?.body}`
+      return new Response(lines)
+    }) as typeof fetch
+    const steps = []
+    for await (const step of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), fetcher)) steps.push(step)
+    expect(sent).toBe('http://127.0.0.1:11434/api/pull {"model":"qwen3:8b","stream":true}')
+    expect(steps).toEqual([{ status: 'pulling manifest' }, { status: 'pulling a1b2', total: 100, completed: 40 }, { status: 'success' }])
+    const refusing = (async () => new Response('{"error":"pull model manifest: file does not exist"}\n')) as typeof fetch
+    await expect((async () => {
+      for await (const _ of pullModel('http://127.0.0.1:11434', '', 'nosuch:1b', signal(), refusing)) void _
+    })()).rejects.toThrow('file does not exist')
+    expect(() => pullModel('http://127.0.0.1:11434', '', 'qwen3:8b; rm -rf /', signal(), fetcher)).toThrow("a model's name")
   })
 })
 

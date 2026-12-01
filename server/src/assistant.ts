@@ -33,7 +33,10 @@ import {
   checkUrl,
   keyMayGo,
   listModels,
+  type ModelInfo,
+  ollamaDetails,
   ollamaModel,
+  pullModel,
   openaiModel,
 } from './models.ts'
 import { Refused, TABLES } from './policy.ts'
@@ -278,13 +281,32 @@ export class Assistant {
     this.store.setPref('', 'assistant', JSON.stringify({ ...s, ...access }))
   }
 
-  /** The models a service offers; with the kept key when the service and address are the kept ones. */
-  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<string[]> {
+  /** The service, address and key a request names, the kept key when the
+   * service and address are the kept ones. */
+  private where(given: Record<string, unknown>): { service: Service; url: string; key: string } {
     const was = this.settings()
     const service = SERVICES.includes(given.service as Service) ? (given.service as Service) : was.service
     const url = checkUrl(given.url, service)
     const key = given.key !== undefined && given.key !== '' ? checkKey(given.key) : service === was.service && url === was.url ? was.key : ''
-    return listModels(service, url, key, signal)
+    return { service, url, key }
+  }
+
+  /** The models a service offers; from Ollama, with each one's size and
+   * whether it calls tools. */
+  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<{ models: string[]; details?: ModelInfo[] }> {
+    const { service, url, key } = this.where(given)
+    if (service === 'ollama') {
+      const details = await ollamaDetails(url, key, signal)
+      return { models: details.map((d) => d.name), details }
+    }
+    return { models: await listModels(service, url, key, signal) }
+  }
+
+  /** Has the Ollama named fetch a model: its progress as it comes. */
+  pull(given: Record<string, unknown>, name: unknown, signal: AbortSignal): AsyncGenerator<{ status: string; total?: number; completed?: number }> {
+    const { service, url, key } = this.where(given)
+    if (service !== 'ollama') throw new Refused('models are fetched from Ollama only')
+    return pullModel(url, key, typeof name === 'string' ? name : '', signal)
   }
 
   /**

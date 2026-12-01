@@ -2,8 +2,8 @@
 // The assistant's settings, for config_edit: on or off, for whom, which
 // service it asks, where, which model, and the key. The key is kept on the server, never shown
 // again.
-import type { AssistantService, AssistantSettings } from '@nuthatch/api'
-import { computed, onMounted, ref, watch } from 'vue'
+import type { AssistantService, AssistantSettings, ModelInfo } from '@nuthatch/api'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, useSession } from '../stores/session'
 
 const session = useSession()
@@ -14,6 +14,14 @@ const ADDRESS: Record<AssistantService, string> = {
   openai: 'https://api.openai.com/v1',
 }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+// Ollama models that answered well in a comparison on a demo site
+// (2026-11-30): qwen3:8b looked things up every time and got the facts
+// right; the larger qwen3 models are the same family, for more memory.
+const RECOMMENDED = ['qwen3:8b', 'qwen3:14b', 'qwen3:32b']
+const GUIDE: Partial<Record<AssistantService, string>> = {
+  ollama: 'qwen3:8b answered best in our tests and fits 8 GB of GPU memory; qwen3:14b and qwen3:32b need about 12 and 24 GB. Models without tools make answers up.',
+  anthropic: 'Opus answers best, Sonnet costs less, Haiku least.',
+}
 
 const saved = ref<AssistantSettings | null>(null)
 const on = ref(false)
@@ -25,6 +33,12 @@ const effort = ref<AssistantSettings['effort']>('medium')
 const context = ref(16384)
 const key = ref('')
 const models = ref<string[]>([])
+const details = ref<ModelInfo[]>([])
+const pullName = ref('')
+const pulling = ref<AbortController | null>(null)
+const pullStatus = ref('')
+const pullTotal = ref(0)
+const pullDone = ref(0)
 const busy = ref(false)
 const error = ref('')
 
@@ -48,11 +62,59 @@ function show(s: AssistantSettings) {
 
 async function list() {
   try {
-    models.value = (await api.assistantModels(service.value, url.value.trim(), key.value.trim() || undefined)).models
+    const got = await api.assistantModels(service.value, url.value.trim(), key.value.trim() || undefined)
+    models.value = got.models
+    details.value = got.details ?? []
   } catch {
     models.value = []
+    details.value = []
   }
 }
+
+/** Ollama's models, sorted into those to use, those that call tools, and those that cannot. */
+const groups = computed(() => {
+  const rank = (d: ModelInfo) => RECOMMENDED.indexOf(d.name.replace(/:latest$/, ''))
+  const good = details.value.filter((d) => rank(d) >= 0).sort((a, b) => rank(a) - rank(b))
+  const tools = details.value.filter((d) => d.tools !== false && !good.includes(d))
+  const without = details.value.filter((d) => d.tools === false && !good.includes(d))
+  return { good, tools, without }
+})
+const offerList = computed(() => service.value === 'ollama' && details.value.length > 0)
+const missing = computed(() => (offerList.value && model.value !== '' && !details.value.some((d) => d.name === model.value) ? model.value : ''))
+const notHere = computed(() => RECOMMENDED.filter((r) => !details.value.some((d) => d.name === r)))
+const shown = (d: ModelInfo) => (d.size ? `${d.name} · ${d.size}` : d.name)
+
+async function pull() {
+  const name = pullName.value.trim()
+  if (name === '' || pulling.value) return
+  const stop = new AbortController()
+  pulling.value = stop
+  pullStatus.value = ''
+  pullTotal.value = 0
+  pullDone.value = 0
+  error.value = ''
+  try {
+    await api.pullModel(url.value.trim(), name, (e) => {
+      if (e.kind === 'progress') {
+        pullStatus.value = e.status
+        pullTotal.value = e.total ?? 0
+        pullDone.value = e.completed ?? 0
+      } else if (e.kind === 'error') error.value = e.error
+    }, stop.signal)
+    if (!error.value) {
+      await list()
+      if (model.value === '' || !details.value.some((d) => d.name === model.value)) model.value = name
+      pullName.value = ''
+    }
+  } catch (err) {
+    if (!stop.signal.aborted) error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    pulling.value = null
+    pullStatus.value = ''
+  }
+}
+
+onBeforeUnmount(() => pulling.value?.abort())
 
 async function save(removeKey = false) {
   busy.value = true
@@ -108,7 +170,7 @@ watch(on, (now) => {
   <form class="card section assistant-key" aria-label="Assistant" @submit.prevent="save()">
     <div class="section-head">
       <h2>Assistant</h2>
-      <label class="check"><input v-model="on" type="checkbox" name="assistant-on" /> On</label>
+      <label class="check"><input v-model="on" type="checkbox" role="switch" class="switch" name="assistant-on" /> On</label>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="on" class="fields">
@@ -128,7 +190,20 @@ watch(on, (now) => {
     </label>
     <label>
       Model
-      <input v-model="model" name="assistant-model" autocomplete="off" required list="assistant-models" @focus="models.length === 0 && list()" />
+      <select v-if="offerList" v-model="model" name="assistant-model" required>
+        <option value="" disabled>choose</option>
+        <option v-if="missing" :value="missing">{{ missing }} (not on Ollama)</option>
+        <optgroup v-if="groups.good.length" label="Recommended">
+          <option v-for="d in groups.good" :key="d.name" :value="d.name">{{ shown(d) }}</option>
+        </optgroup>
+        <optgroup v-if="groups.tools.length" label="Calls tools">
+          <option v-for="d in groups.tools" :key="d.name" :value="d.name">{{ shown(d) }}</option>
+        </optgroup>
+        <optgroup v-if="groups.without.length" label="Without tools">
+          <option v-for="d in groups.without" :key="d.name" :value="d.name" disabled>{{ shown(d) }}</option>
+        </optgroup>
+      </select>
+      <input v-else v-model="model" name="assistant-model" autocomplete="off" required list="assistant-models" @focus="models.length === 0 && list()" />
       <datalist id="assistant-models">
         <option v-for="m in models" :key="m" :value="m" />
       </datalist>
@@ -143,6 +218,22 @@ watch(on, (now) => {
       Context
       <input v-model.number="context" name="assistant-context" type="number" min="2048" max="262144" step="1024" required />
     </label>
+    <p v-if="GUIDE[service]" class="wide guide">{{ GUIDE[service] }}</p>
+    <div v-if="service === 'ollama'" class="wide pull">
+      <label>
+        Get a model
+        <input v-model="pullName" name="assistant-pull" autocomplete="off" list="assistant-suggested" :placeholder="notHere[0] ?? 'qwen3:8b'" :disabled="!!pulling" @keydown.enter.prevent="pull" />
+        <datalist id="assistant-suggested">
+          <option v-for="r in notHere" :key="r" :value="r" />
+        </datalist>
+      </label>
+      <button v-if="!pulling" type="button" :disabled="pullName.trim() === ''" @click="pull">Get</button>
+      <button v-else type="button" class="plain" @click="pulling.abort()">Stop</button>
+      <span v-if="pulling" class="progress">
+        <progress v-bind="pullTotal > 0 ? { max: pullTotal, value: pullDone } : {}" :aria-label="pullStatus || 'getting'"></progress>
+        {{ pullStatus }}<template v-if="pullTotal > 0"> {{ Math.floor((pullDone / pullTotal) * 100) }}%</template>
+      </span>
+    </div>
     <label>
       API key
       <input v-model="key" name="assistant-key" type="password" autocomplete="off" :required="service === 'anthropic' && !keyKept" :placeholder="keyKept ? 'kept' : ''" @change="list" />
@@ -154,3 +245,31 @@ watch(on, (now) => {
     </div>
   </form>
 </template>
+
+<style scoped>
+.guide {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.pull {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+.pull label {
+  flex: 1 1 14rem;
+}
+.pull .progress {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.pull progress {
+  flex: 0 1 12rem;
+}
+</style>

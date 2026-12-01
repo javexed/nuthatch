@@ -9,7 +9,7 @@ test('a read-only token is made, reads, and is deleted', async ({ page, request 
   // On, and kept: the other project's run needs it on too, so it is
   // never turned off here (server/src/mcp.test.ts does that).
   await page.goto('/config')
-  const mcp = page.getByRole('region', { name: 'MCP' }).getByLabel('On')
+  const mcp = page.getByRole('region', { name: 'MCP' }).getByRole('switch', { name: 'On' })
   await expect(mcp).toBeEnabled()
   if (!(await mcp.isChecked())) {
     const saved = page.waitForResponse((r) => r.url().endsWith('/api/v1/mcp/settings') && r.request().method() === 'PUT')
@@ -18,7 +18,7 @@ test('a read-only token is made, reads, and is deleted', async ({ page, request 
   }
   await expect(mcp).toBeChecked()
   await page.reload()
-  await expect(page.getByRole('region', { name: 'MCP' }).getByLabel('On')).toBeChecked()
+  await expect(page.getByRole('region', { name: 'MCP' }).getByRole('switch', { name: 'On' })).toBeChecked()
 
   await page.goto('/device')
   const card = page.getByRole('region', { name: 'Tokens' })

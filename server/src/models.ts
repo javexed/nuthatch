@@ -413,6 +413,104 @@ export function openaiModel(fetcher: Fetch = fetch): Model {
 // ---------------------------------------------------------------- the models a service offers
 
 /** The names of the models a service offers, for the settings form. */
+/** A model as Ollama tells of it: its size, and whether it calls tools,
+ * which the assistant needs (a model that does not makes answers up). */
+export interface ModelInfo {
+  name: string
+  size?: string
+  tools?: boolean
+}
+
+/** Ollama's models, each with its size and whether it calls tools. */
+export async function ollamaDetails(url: string, key: string, signal: AbortSignal, fetcher: Fetch = fetch): Promise<ModelInfo[]> {
+  if (key !== '' && !keyMayGo(url)) throw new Refused('a key is sent only over https, or to this machine or the tailnet')
+  const headers: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {}
+  const get = async (path: string, body?: unknown): Promise<Record<string, unknown>> => {
+    let res: Response
+    try {
+      res = await fetcher(url + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+        redirect: 'error',
+      })
+    } catch {
+      throw new ModelError('the model service could not be reached')
+    }
+    if (!res.ok) throw new ModelError(await said(res), res.status)
+    const text = await res.text()
+    if (text.length > ANSWER) throw new ModelError('the model service sent too much')
+    return parse(text)
+  }
+  const tags = ((await get('/api/tags')).models as { name?: unknown; details?: { parameter_size?: unknown } }[] | undefined) ?? []
+  const found = tags.filter((m): m is { name: string; details?: { parameter_size?: unknown } } => typeof m.name === 'string' && MODEL.test(m.name)).slice(0, 200)
+  // Four at a time: Ollama reads each model's file to say what it can do.
+  const out: ModelInfo[] = []
+  for (let n = 0; n < found.length; n += 4) {
+    out.push(
+      ...(await Promise.all(
+        found.slice(n, n + 4).map(async (m) => {
+          const size = typeof m.details?.parameter_size === 'string' ? m.details.parameter_size : undefined
+          const shown = await get('/api/show', { model: m.name }).catch(() => undefined)
+          const caps = Array.isArray(shown?.capabilities) ? (shown.capabilities as unknown[]) : undefined
+          return { name: m.name, ...(size ? { size } : {}), ...(caps ? { tools: caps.includes('tools') } : {}) }
+        }),
+      )),
+    )
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** A model's name as Ollama pulls it: qwen3:8b, hf.co/owner/name:tag. */
+const PULLED = /^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$/
+
+/** Has Ollama fetch a model: its progress as it comes, until done. What
+ * is refused is refused at once, before anything is streamed. */
+export function pullModel(url: string, key: string, name: string, signal: AbortSignal, fetcher: Fetch = fetch): AsyncGenerator<{ status: string; total?: number; completed?: number }> {
+  if (!PULLED.test(name)) throw new Refused('a model\'s name, such as qwen3:8b')
+  if (key !== '' && !keyMayGo(url)) throw new Refused('a key is sent only over https, or to this machine or the tailnet')
+  return pulling(url, key, name, signal, fetcher)
+}
+
+async function* pulling(url: string, key: string, name: string, signal: AbortSignal, fetcher: Fetch): AsyncGenerator<{ status: string; total?: number; completed?: number }> {
+  let res: Response
+  try {
+    res = await fetcher(`${url}/api/pull`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify({ model: name, stream: true }),
+      signal,
+      redirect: 'error',
+    })
+  } catch {
+    throw new ModelError('the model service could not be reached')
+  }
+  if (!res.ok || !res.body) throw new ModelError(await said(res), res.status)
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let held = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    held += decoder.decode(value, { stream: true })
+    if (held.length > 1_000_000) throw new ModelError('the model service sent too much')
+    let at: number
+    while ((at = held.indexOf('\n')) >= 0) {
+      const line = held.slice(0, at).trim()
+      held = held.slice(at + 1)
+      if (!line) continue
+      const step = parse(line)
+      if (typeof step.error === 'string') throw new ModelError(step.error.slice(0, 300))
+      yield {
+        status: typeof step.status === 'string' ? step.status.slice(0, 100) : '',
+        ...(typeof step.total === 'number' ? { total: step.total } : {}),
+        ...(typeof step.completed === 'number' ? { completed: step.completed } : {}),
+      }
+    }
+  }
+}
+
 export async function listModels(service: Service, url: string, key: string, signal: AbortSignal, fetcher: Fetch = fetch): Promise<string[]> {
   const [path, headers, pick] =
     service === 'ollama'

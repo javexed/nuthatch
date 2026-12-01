@@ -35,10 +35,20 @@ The model field suggests the models the service lists.
   (as OpenAI-compatible) this cannot be set, so use Ollama's own.
 - Ollama is asked with thinking off: on small models it takes most of
   an answer's time.
-- The model has to call tools: on Ollama, one whose page lists "tools"
-  (Qwen 3, Llama 3.1 and later, Mistral and others). Small local models
-  follow the instructions less closely than Claude: they may write
-  Markdown, or state a value they did not read.
+- The model has to call tools. With Ollama, the model list shows each
+  model's size and sorts them: **Recommended**, the others that call
+  tools, and, greyed out, those that cannot. **Get a model** has Ollama
+  fetch one by its name (`qwen3:8b`), with its progress shown; a model is
+  gigabytes, and leaving the page stops it.
+- Which Ollama model: in a comparison of nine on a demo site (late
+  2026, an 8 GB GPU), `qwen3:8b` was the only one that looked things up
+  every time and got every fact right, in 5 to 25 seconds. Several others
+  called no tools and named hosts that do not exist; vision models
+  (`qwen3-vl`) took minutes. The larger `qwen3:14b` and `qwen3:32b` need
+  about 12 and 24 GB. Small local models follow the instructions less
+  closely than Claude: they may write Markdown, or state a value they did
+  not read.
+- Which Claude model: Opus answers best, Sonnet costs less, Haiku least.
 
 The key is kept in the store and never shown again; Remove key takes it
 away. Turning it off keeps the settings for when it is turned on again.

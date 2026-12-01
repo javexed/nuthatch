@@ -35,7 +35,7 @@ async function set(now: boolean) {
     <div class="section-head">
       <h2>MCP</h2>
       <label class="check">
-        <input type="checkbox" name="mcp-on" :checked="on === true" :disabled="busy || on === null" @change="set(($event.target as HTMLInputElement).checked)" />
+        <input type="checkbox" role="switch" class="switch" name="mcp-on" :checked="on === true" :disabled="busy || on === null" @change="set(($event.target as HTMLInputElement).checked)" />
         On
       </label>
     </div>
