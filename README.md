@@ -41,7 +41,7 @@ carries it on with the languages, models and ways of working of today:
 
 ## Where it stands
 
-Version 0.1.0. Each change is tested
+Version 0.2.0. Each change is tested
 in a browser, at desk and phone width, and for every kind of user,
 against Naemon Core 1.5.2 and checkd; CI runs the types and the unit
 tests. The store is migrated from one version to the next; the config
