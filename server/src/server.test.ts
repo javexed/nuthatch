@@ -189,6 +189,14 @@ function fake(name: string, answers: (request: string) => unknown[][], enforces 
 }
 
 describe('queries over backends', () => {
+  it('take a big answer, sorted, without running out of stack', async () => {
+    // The log, sorted, comes whole: 200000 rows went past what a spread takes.
+    const big: Backend = { name: 'big', query: async () => Array.from({ length: 200_000 }, (_, n) => [n % 997, `line ${n}`]), command: async () => undefined, enforcesAuth: async () => false }
+    const answer = await rows([big], 'admin', new Set(['all_hosts', 'all_services', 'system_information']) as never, { table: 'log', columns: ['time', 'message'], sort: [{ column: 'time', desc: true }], limit: 3 })
+    expect(answer.total).toBe(200_000)
+    expect(answer.rows.map((r) => r.time)).toEqual([996, 996, 996])
+  })
+
   it('merge, sort and cut pages', async () => {
     expect(merge(merge([], [1, 5, 5], ['add', 'min', 'max']), [2, 3, 9], ['add', 'min', 'max'])).toEqual([3, 3, 9])
     expect(compare(2, 10)).toBeLessThan(0)

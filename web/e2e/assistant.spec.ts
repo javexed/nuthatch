@@ -26,8 +26,8 @@ test('is offered once a key is set, and answers beside the page', async ({ page 
   const card = page.getByRole('form', { name: 'Assistant' })
   await expect(card).toBeVisible()
   // Settings may be left from another run: on, Anthropic, no key.
-  if (!(await card.getByLabel('On').isChecked())) {
-    await card.getByLabel('On').check()
+  if (!(await card.getByRole('switch', { name: 'On' }).isChecked())) {
+    await card.getByRole('switch', { name: 'On' }).check()
     await card.getByLabel('Who may use it').fill('admin, ops')
     await card.getByLabel('Service').selectOption('anthropic')
     await card.getByLabel('Model').fill('claude-opus-5-5')
@@ -103,11 +103,11 @@ test('asks for what each service needs', async ({ page }) => {
   await goTo(page, 'Config')
   const card = page.getByRole('form', { name: 'Assistant' })
   // Off shows nothing more; on shows the rest.
-  await expect(card.getByLabel('On')).toBeChecked()
-  await card.getByLabel('On').uncheck()
+  await expect(card.getByRole('switch', { name: 'On' })).toBeChecked()
+  await card.getByRole('switch', { name: 'On' }).uncheck()
   await expect(card.getByLabel('Service')).toBeHidden()
   await expect(card.getByLabel('Who may use it')).toBeHidden()
-  await card.getByLabel('On').check()
+  await card.getByRole('switch', { name: 'On' }).check()
   await expect(card.getByLabel('Who may use it')).toHaveValue(/admin/)
   await card.getByLabel('Service').selectOption('ollama')
   await expect(card.getByLabel('Address')).toHaveAttribute('placeholder', 'http://127.0.0.1:11434')
@@ -119,6 +119,57 @@ test('asks for what each service needs', async ({ page }) => {
   await expect(card.getByLabel('Context')).toBeHidden()
   await card.getByLabel('Service').selectOption('anthropic')
   await expect(card.getByLabel('Effort')).toBeVisible()
+  await fits(page)
+})
+
+test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
+  await login(page, 'admin')
+  const details = [
+    { name: 'mistral:7b', size: '7.2B', tools: true, rating: 'poor' },
+    { name: 'nimble-v3:9b', size: '9B', tools: true },
+    { name: 'moondream:latest', size: '1B', tools: false },
+    { name: 'qwen3:8b', size: '8.2B', tools: true, rating: 'good', gpu_gb: 8 },
+  ]
+  // As the server: tests are kept, and given with the list.
+  const tests: Record<string, unknown> = {}
+  await page.route('**/api/v1/assistant/models', (route) => route.fulfill({ json: { models: details.map((d) => d.name), details, tests, suggested: [{ name: 'qwen3:14b', gpu_gb: 12 }] } }))
+  await page.route('**/api/v1/assistant/test', (route) => {
+    const result = { ok: false, at: 1, seconds: 9, checks: [{ question: 'hosts down', ok: true, why: '' }, { question: 'services critical', ok: false, why: 'said 3, not 2' }] }
+    tests[(route.request().postDataJSON() as { model: string }).model] = result
+    return route.fulfill({ json: result })
+  })
+  let pulled = ''
+  await page.route('**/api/v1/assistant/pull', async (route) => {
+    pulled = (route.request().postDataJSON() as { name: string }).name
+    details.push({ name: pulled, size: '14.8B', tools: true })
+    const steps = [{ kind: 'progress', status: 'pulling a1b2', total: 100, completed: 50 }, { kind: 'done' }]
+    await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: steps.map((e) => `event: ${e.kind}\ndata: ${JSON.stringify(e)}\n\n`).join('') })
+  })
+  await goTo(page, 'Config')
+  const card = page.getByRole('form', { name: 'Assistant' })
+  const on = card.getByRole('switch', { name: 'On' })
+  if (!(await on.isChecked())) await on.check()
+  await card.getByLabel('Service').selectOption('ollama')
+  const model = card.getByRole('combobox', { name: 'Model', exact: true })
+  await expect(model.locator('optgroup[label="Recommended"] option')).toHaveText(['qwen3:8b · 8.2B'])
+  await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['nimble-v3:9b · 9B'])
+  // Tested and found poor: can be chosen, shown red.
+  await expect(model.locator('optgroup[label="Poor"] option')).toHaveText(['mistral:7b · 7.2B'])
+  await model.selectOption('qwen3:8b')
+  await expect(card.locator('.dot.good')).toBeVisible()
+  // Tried here: how it did here goes before the shipped rating.
+  await model.selectOption('nimble-v3:9b')
+  await card.getByRole('button', { name: 'Test' }).click()
+  await expect(card.getByRole('status')).toHaveText('Wrong, 9 s an answer; services critical: said 3, not 2')
+  await expect(model.locator('optgroup[label="Poor"] option')).toHaveText(['mistral:7b · 7.2B', 'nimble-v3:9b · 9B · tested here'])
+  await expect(card.locator('.dot.poor')).toBeVisible()
+  // One that cannot call tools is shown, but cannot be chosen.
+  await expect(model.locator('optgroup[label="Without tools"] option')).toBeDisabled()
+  await card.getByLabel('Get a model').fill('qwen3:14b')
+  await card.getByRole('button', { name: 'Get' }).click()
+  await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['qwen3:14b · 14.8B'])
+  expect(pulled).toBe('qwen3:14b')
+  await expect(card.getByLabel('Get a model')).toHaveValue('')
   await fits(page)
 })
 

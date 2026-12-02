@@ -64,6 +64,29 @@ export interface AssistantState {
 /** Which model service the assistant asks. */
 export type AssistantService = 'anthropic' | 'ollama' | 'openai'
 
+/** A model a service offers; from Ollama, its size, whether it calls
+ * tools, and how it did in nuthatch's own tests (good, mixed or poor) and
+ * the GPU memory it needs. */
+export interface ModelInfo {
+  name: string
+  size?: string
+  tools?: boolean
+  rating?: 'good' | 'mixed' | 'poor'
+  gpu_gb?: number
+}
+
+/** A model tried on this site: each question, whether it was answered
+ * right, and why not. `at` in seconds since 1970. */
+export interface ModelTest {
+  ok: boolean
+  at: number
+  seconds: number
+  checks: { question: string; ok: boolean; why: string; said?: string }[]
+}
+
+/** A step of Ollama fetching a model. */
+export type PullEvent = { kind: 'progress'; status: string; total?: number; completed?: number } | { kind: 'done' } | { kind: 'error'; error: string }
+
 /** The assistant's settings, as the Config page is told them (config_edit). */
 export interface AssistantSettings {
   /** Turned on. */

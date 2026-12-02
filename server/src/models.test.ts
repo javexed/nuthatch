@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Assistant, type Reader } from './assistant.ts'
-import { type Model, type Request, type Settings, checkUrl, keyMayGo, listModels, ollamaModel, openaiModel } from './models.ts'
+import { type Model, type Request, type Settings, checkUrl, keyMayGo, listModels, ollamaDetails, ollamaModel, openaiModel, pullModel } from './models.ts'
 import { Store } from './store.ts'
 
 /** A fetch that answers from a script, and remembers what it was sent. */
@@ -139,6 +139,53 @@ describe('OpenAI-compatible', () => {
   })
 })
 
+describe('Ollama\'s models', () => {
+  it('are listed with their size and whether they call tools', async () => {
+    const asked: string[] = []
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`)
+      if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'qwen3:8b', details: { parameter_size: '8.2B' } }, { name: 'mistral:7b' }, { name: 'bad name' }, { name: 'gone:1b' }] }))
+      const model = JSON.parse(String(init?.body)).model
+      if (model === 'gone:1b') return new Response('not found', { status: 404 })
+      return new Response(JSON.stringify({ capabilities: model === 'qwen3:8b' ? ['completion', 'tools'] : ['completion'] }))
+    }) as typeof fetch
+    expect(await ollamaDetails('http://127.0.0.1:11434', '', signal(), fetcher)).toEqual([
+      { name: 'gone:1b' },
+      { name: 'mistral:7b', tools: false },
+      { name: 'qwen3:8b', size: '8.2B', tools: true },
+    ])
+    expect(asked).toContain('POST http://127.0.0.1:11434/api/show {"model":"qwen3:8b"}')
+  })
+
+  it('are pulled, the progress said as it comes, and a refusal said', async () => {
+    const lines = ['{"status":"pulling manifest"}', '{"status":"pulling a1b2","total":100,"completed":40}', '{"status":"success"}'].join('\n') + '\n'
+    let sent = ''
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      sent = `${url} ${init?.body}`
+      return new Response(lines)
+    }) as typeof fetch
+    const steps = []
+    for await (const step of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), fetcher)) steps.push(step)
+    expect(sent).toBe('http://127.0.0.1:11434/api/pull {"model":"qwen3:8b","stream":true}')
+    expect(steps).toEqual([{ status: 'pulling manifest' }, { status: 'pulling a1b2', total: 100, completed: 40 }, { status: 'success' }])
+    // A last line without its newline is read; a stream that ends before
+    // success is no model.
+    const unended = (async () => new Response('{"status":"pulling a1b2"}\n{"status":"success"}')) as typeof fetch
+    const last = []
+    for await (const step of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), unended)) last.push(step.status)
+    expect(last).toEqual(['pulling a1b2', 'success'])
+    const cut = (async () => new Response('{"status":"pulling a1b2","total":100,"completed":40}\n')) as typeof fetch
+    await expect((async () => {
+      for await (const _ of pullModel('http://127.0.0.1:11434', '', 'qwen3:8b', signal(), cut)) void _
+    })()).rejects.toThrow('stopped before the model was fetched')
+    const refusing = (async () => new Response('{"error":"pull model manifest: file does not exist"}\n')) as typeof fetch
+    await expect((async () => {
+      for await (const _ of pullModel('http://127.0.0.1:11434', '', 'nosuch:1b', signal(), refusing)) void _
+    })()).rejects.toThrow('file does not exist')
+    expect(() => pullModel('http://127.0.0.1:11434', '', 'qwen3:8b; rm -rf /', signal(), fetcher)).toThrow("a model's name")
+  })
+})
+
 describe('listing models', () => {
   it('asks each service in its own way', async () => {
     const { fetcher, sent } = served(
@@ -220,5 +267,17 @@ describe('the assistant’s settings', () => {
     expect(said).toEqual([{ kind: 'text', text: 'All fine.' }, { kind: 'done', steps: 1 }])
     expect(asked[0]?.settings).toMatchObject({ service: 'ollama', model: 'qwen3:8b', context: 16_384 })
     expect(spent).toEqual([1, 9, 3])
+  })
+})
+
+describe('the shipped ratings', () => {
+  it('are read, and a copy with another context or :latest counts as the model', async () => {
+    const { rated, shippedRatings } = await import('./ratings.ts')
+    const { models, tested } = shippedRatings()
+    expect(tested).toMatch(/^\d{4}-\d\d-\d\d$/)
+    expect(models['ornith:9b']?.rating).toBe('mixed')
+    expect(Object.values(models).every((m) => ['good', 'mixed', 'poor'].includes(m.rating))).toBe(true)
+    expect(rated('qwen3:8b-ctx12k')).toBe('qwen3:8b')
+    expect(rated('s1-mini:latest')).toBe('s1-mini')
   })
 })

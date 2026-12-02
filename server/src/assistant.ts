@@ -10,7 +10,7 @@
 // changes anything, the most that can do is a wrong answer.
 
 import Anthropic from '@anthropic-ai/sdk'
-import type { AssistantEvent, AssistantSettings, AssistantTurn, QueryAnswer } from '@nuthatch/api'
+import type { AssistantEvent, AssistantSettings, AssistantTurn, ModelTest, QueryAnswer } from '@nuthatch/api'
 import { thin, type Series } from './graphs.ts'
 import {
   CONTEXTS,
@@ -33,11 +33,15 @@ import {
   checkUrl,
   keyMayGo,
   listModels,
+  type ModelInfo,
+  ollamaDetails,
   ollamaModel,
+  pullModel,
   openaiModel,
 } from './models.ts'
 import { Refused, TABLES } from './policy.ts'
 import { Forbidden } from './query.ts'
+import { rated, shippedRatings } from './ratings.ts'
 import { RemoteError } from './remote.ts'
 import type { Store } from './store.ts'
 
@@ -84,6 +88,17 @@ export type Said = AssistantEvent
 
 /** How many requests to the model one answer may take. */
 const STEPS = 12
+/** How long a test waits for each answer. */
+const TEST_WAIT = 150_000
+/** A test's failures that are the service's, not the model's: refused,
+ * not kept. The rest (declined, cut off, a tool call the service could not
+ * read, no answer in time) are the model's. */
+function serviceFault(error: string): boolean {
+  // What the model sent that could not be read, or that it cannot call
+  // tools: the model's.
+  if (/does not support tools|tool call|parsing tool|parse tool|tool_call/i.test(error)) return false
+  return /could not be reached|API key|may not use this model|does not know this model|too many requests|rate limit|overloaded|no model is set|already under way|^the model service answered|not JSON|line too long|see the log/i.test(error)
+}
 /** How many turns, and how long each, the browser may send. */
 const TURNS = 40
 const TURN_TEXT = 20_000
@@ -278,13 +293,150 @@ export class Assistant {
     this.store.setPref('', 'assistant', JSON.stringify({ ...s, ...access }))
   }
 
-  /** The models a service offers; with the kept key when the service and address are the kept ones. */
-  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<string[]> {
+  /** The service, address and key a request names, the kept key when the
+   * service and address are the kept ones. */
+  private where(given: Record<string, unknown>): { service: Service; url: string; key: string } {
     const was = this.settings()
     const service = SERVICES.includes(given.service as Service) ? (given.service as Service) : was.service
     const url = checkUrl(given.url, service)
     const key = given.key !== undefined && given.key !== '' ? checkKey(given.key) : service === was.service && url === was.url ? was.key : ''
-    return listModels(service, url, key, signal)
+    return { service, url, key }
+  }
+
+  /** The models a service offers, with the tests run on this site; from
+   * Ollama, also each one's size, whether it calls tools, and its shipped
+   * rating. */
+  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<{ models: string[]; details?: ModelInfo[]; tests: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[] }> {
+    const { service, url, key } = this.where(given)
+    const tests: Record<string, ModelTest> = {}
+    for (const [k, t] of Object.entries(this.tests())) if (k.startsWith(`${service} `)) tests[k.slice(service.length + 1)] = t
+    if (service === 'ollama') {
+      const { models: ratings } = shippedRatings()
+      const details = (await ollamaDetails(url, key, signal)).map((d) => {
+        const r = ratings[rated(d.name)]
+        return { ...d, ...(r ? { rating: r.rating, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) } : {}) }
+      })
+      // Those rated good that this Ollama does not have, smallest first;
+      // while none is rated good, the mixed ones.
+      const have = new Set(details.map((d) => rated(d.name)))
+      const best = Object.values(ratings).some((r) => r.rating === 'good') ? 'good' : 'mixed'
+      const suggested = Object.entries(ratings)
+        .filter(([name, r]) => r.rating === best && !have.has(name))
+        .map(([name, r]) => ({ name, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) }))
+        .sort((a, b) => (a.gpu_gb ?? 99) - (b.gpu_gb ?? 99))
+      return { models: details.map((d) => d.name), details, tests, suggested }
+    }
+    return { models: await listModels(service, url, key, signal), tests }
+  }
+
+  /** The tests run on this site, by "service model". */
+  private tests(): Record<string, ModelTest> {
+    try {
+      const kept = JSON.parse(this.store.pref('', 'assistant-tests') ?? '{}') as unknown
+      if (kept === null || typeof kept !== 'object' || Array.isArray(kept)) return {}
+      // Only whole entries: one that is not would break the rest.
+      return Object.fromEntries(
+        Object.entries(kept as Record<string, unknown>).filter(([, t]) => {
+          const e = t as Partial<ModelTest> | null
+          return e !== null && typeof e === 'object' && typeof e.ok === 'boolean' && typeof e.at === 'number' && typeof e.seconds === 'number' && Array.isArray(e.checks)
+        }),
+      ) as Record<string, ModelTest>
+    } catch {
+      return {}
+    }
+  }
+
+  /**
+   * Tries a model on this site: two questions whose answers nuthatch
+   * knows (which hosts are down; how many services are critical), each
+   * to be looked up. Kept, so that the list shows how it did here.
+   */
+  async test(user: string, given: Record<string, unknown>, reader: Reader, signal: AbortSignal, spent: (steps: number, input: number, output: number) => void = () => undefined): Promise<ModelTest> {
+    const { service, url, key } = this.where(given)
+    const model = checkModel(given.model)
+    if (service === 'anthropic' && key === '') throw new Refused('no API key is set')
+    if (key !== '' && !keyMayGo(url)) throw new Refused(KEY_GOES)
+    // Refused before it starts: an answer under way would fail both
+    // questions, and that is not the model's doing.
+    if (this.busy.has(user)) throw new Refused('an answer is already under way')
+    const use: Partial<Settings> = { service, url, key, model }
+    let steps = 0
+    let input = 0
+    let output = 0
+    // Read before and after each question: a site changes while a model
+    // answers, and either answer is right.
+    // A backend that does not answer would make "none" right: refused.
+    const whole = (answer: QueryAnswer) => {
+      const failed = Object.entries(answer.errors ?? {})
+      if (failed.length > 0) throw new Refused(`${failed[0]?.[0]} did not answer: ${failed[0]?.[1]}`)
+      return answer.rows
+    }
+    const hostsNow = async () => {
+      const rows = whole(await reader.query({ table: 'hosts', columns: ['name', 'state'] }))
+      return { all: new Set(rows.map((r) => String(r.name))), down: new Set(rows.filter((r) => r.state !== 0).map((r) => String(r.name))) }
+    }
+    const criticalNow = async () => whole(await reader.query({ table: 'services', columns: ['host_name'], headers: ['Filter: state = 2'] })).length
+
+    /** The model's answer: the text after its last look, scored alone
+     * (what it writes before looking is not its answer). A failure that is
+     * not the model's (the service unreachable, a key refused) is refused,
+     * not kept as a wrong answer; no answer in time is the model's. */
+    const ask = async (question: string): Promise<{ text: string; looked: number; error?: string; ms: number }> => {
+      const started = Date.now()
+      const stop = AbortSignal.any([signal, AbortSignal.timeout(TEST_WAIT)])
+      let text = ''
+      let looked = 0
+      let error: string | undefined
+      const counted = (s: number, i: number, o: number) => {
+        steps += s
+        input += i
+        output += o
+      }
+      for await (const said of this.answer(user, [{ role: 'user', text: question }], undefined, reader, stop, counted, use)) {
+        if (said.kind === 'text') text += said.text
+        else if (said.kind === 'tool') {
+          looked++
+          text = ''
+        } else if (said.kind === 'error') error = said.error
+      }
+      if (signal.aborted) throw new Refused('stopped')
+      if (stop.aborted) error = `no answer in ${TEST_WAIT / 1000} s`
+      else if (error !== undefined && serviceFault(error)) throw new Refused(error)
+      return { text, looked, ms: Date.now() - started, ...(error ? { error } : {}) }
+    }
+    const checks: ModelTest['checks'] = []
+    try {
+      const before = await hostsNow()
+      const one = await ask('Which hosts are down or unreachable right now? Reply with only their names, separated by commas, or the word none.')
+      const after = await hostsNow()
+      const why1 = one.error ?? (one.looked === 0 ? 'did not look it up' : judgeHosts(one.text, before, after))
+      checks.push({ question: 'hosts down', said: one.text.trim().slice(0, 300), ok: why1 === '', why: why1 })
+
+      const criticalBefore = await criticalNow()
+      const two = await ask('How many services are critical right now? Reply with only the number.')
+      const criticalAfter = await criticalNow()
+      const why2 = two.error ?? (two.looked === 0 ? 'did not look it up' : judgeCount(two.text, criticalBefore, criticalAfter))
+      checks.push({ question: 'services critical', said: two.text.trim().slice(0, 300), ok: why2 === '', why: why2 })
+
+      const result: ModelTest = { ok: checks.every((c) => c.ok), at: Math.floor(Date.now() / 1000), seconds: Math.round((one.ms + two.ms) / 2000), checks }
+      const all = this.tests()
+      all[`${service} ${model}`] = result
+      // The newest 200.
+      const kept = Object.entries(all)
+        .sort((a, b) => b[1].at - a[1].at)
+        .slice(0, 200)
+      this.store.setPref('', 'assistant-tests', JSON.stringify(Object.fromEntries(kept)))
+      return result
+    } finally {
+      spent(steps, input, output)
+    }
+  }
+
+  /** Has the Ollama named fetch a model: its progress as it comes. */
+  pull(given: Record<string, unknown>, name: unknown, signal: AbortSignal): AsyncGenerator<{ status: string; total?: number; completed?: number }> {
+    const { service, url, key } = this.where(given)
+    if (service !== 'ollama') throw new Refused('models are fetched from Ollama only')
+    return pullModel(url, key, typeof name === 'string' ? name : '', signal)
   }
 
   /**
@@ -298,9 +450,10 @@ export class Assistant {
     reader: Reader,
     signal: AbortSignal,
     spent: (steps: number, input: number, output: number) => void,
+    use: Partial<Settings> = {},
   ): AsyncGenerator<Said> {
     const messages = conversation(turns, about)
-    const settings = this.settings()
+    const settings = { ...this.settings(), ...use }
     if (settings.service === 'anthropic' && settings.key === '') {
       yield { kind: 'error', error: 'no API key is set' }
       return
@@ -492,3 +645,73 @@ export function fit(answer: QueryAnswer): string {
   }
   return text.length > RESULT ? text.slice(0, RESULT) : text
 }
+
+type Hosts = { all: Set<string>; down: Set<string> }
+
+/**
+ * Why an answer to "which hosts are down", asked for as names separated
+ * by commas or the word none, is wrong ('' when right), given the site
+ * before and after. Hosts down all along must be named, and only hosts
+ * down at either time may be; none only when none were at one of the
+ * times; anything else is not the answer asked for.
+ */
+export function judgeHosts(text: string, before: Hosts, after: Hosts): string {
+  const all = [...before.all, ...after.all]
+  const exact = new Set(all)
+  const folded = new Map<string, string>()
+  for (const h of all) if (!folded.has(h.toLowerCase())) folded.set(h.toLowerCase(), h)
+  // A part is a host as written, or after taking off what lists and
+  // Markdown put around a name; a name is never cut into.
+  const host = (part: string): string | undefined => {
+    const tries = [part, part.replace(/^([-•*]|\d+[.)])\s+/, ''), part.replace(/[.:!]+$/, '')]
+    const more = tries.flatMap((t) => [t, t.replace(/^\*\*(.*)\*\*$/, '$1').replace(/^`(.*)`$/, '$1').replace(/\\_/g, '_'), t.replace(/\s+(is|are)?\s*(down|unreachable)$/i, '')])
+    const clean = more.map((t) => t.trim().replace(/^\*\*(.*)\*\*$/, '$1').replace(/^`(.*)`$/, '$1').replace(/[.:!]+$/, '').replace(/\s+(is|are)?\s*(down|unreachable)$/i, '').trim())
+    for (const t of [...more, ...clean]) if (exact.has(t)) return t
+    for (const t of [...more, ...clean]) if (folded.has(t.toLowerCase())) return folded.get(t.toLowerCase())
+    return undefined
+  }
+  const downBoth = [...before.down].filter((h) => after.down.has(h))
+  const downEither = new Set([...before.down, ...after.down])
+  const noneDown = before.down.size === 0 || after.down.size === 0
+  const parts = text
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    // Not after a list's number: "1. web1" is one part.
+    .split(/[\n,;]|(?<!(?:^|\n)\s*\d+)\.\s|\s+and\s+/i)
+    .map((t) => t.trim())
+    .filter((t) => t !== '' && !/^[.*`_-]+$/.test(t))
+  const named: string[] = []
+  const none: string[] = []
+  const other: string[] = []
+  for (const part of parts) {
+    const h = host(part)
+    if (h !== undefined) named.push(h)
+    // None as asked, alone, not a sentence that may go on to say otherwise.
+    else if (/^\W*(none|no|zero|no hosts?( are)?( down)?( or unreachable)?( right now)?|there are none|all hosts are up)\W*$/i.test(part)) none.push(part)
+    else other.push(part)
+  }
+  if (other.length > 0) return `did not answer as asked: "${(other[0] ?? '').replace(/[.:!]+$/, '').slice(0, 40)}"`
+  if (named.length === 0) return none.length === 0 ? 'named no host' : noneDown ? '' : 'said none are'
+  if (none.length > 0) return 'said none, and named hosts'
+  // Every host down all along: the question asks for each.
+  const missed = downBoth.filter((h) => !named.includes(h))
+  if (missed.length > 0) return `missed ${missed.slice(0, 5).join(', ')}${missed.length > 5 ? ` and ${missed.length - 5} more` : ''}`
+  const notDown = named.filter((h) => !downEither.has(h))
+  return notDown.length > 0 ? `named ${notDown.slice(0, 5).join(', ')}, not down` : ''
+}
+
+/** Why an answer to "how many services are critical", asked for as the
+ * number alone, is wrong ('' when right): the first number, not a date,
+ * time or timestamp, is the count before or after. */
+export function judgeCount(text: string, before: number, after: number): string {
+  const plain = text
+    .replace(/\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?/g, ' ')
+    .replace(/\b\d{1,2}:\d\d(:\d\d)?\b|\b\d{9,}\b/g, ' ')
+    .replace(/[*_`]/g, '')
+    .trim()
+  // The first number standing alone, near the start; none as the answer.
+  const first = /^.{0,40}?(?<![\w.-])(\d+)(?![\w-]|\.\d)/s.exec(plain)?.[1]
+  const said = first !== undefined ? Number(first) : /^\W*(none|no|zero)\W*$/i.test(plain) ? 0 : undefined
+  return said === before || said === after ? '' : `said ${said ?? 'no number'}, not ${before === after ? before : `${before} or ${after}`}`
+}
+

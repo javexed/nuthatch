@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""How Ollama models do as nuthatch's assistant: the ratings of
+server/src/model-ratings.json.
+
+    dev/assistant-bench [--runs 10] [--write] MODEL...
+
+Needs `dev/up naemon` and `dev/up checkd` running, and the models pulled
+into the Ollama at $OLLAMA (http://127.0.0.1:11434 when not set). Starts a
+nuthatch of its own (port 8095, a store of its own) and tries each model
+with the Test of the Config page, as often as --runs says: two questions
+about the demo site whose answers nuthatch knows, each to be looked up.
+
+Small models do well while little is wrong and slip when much is, and the
+demo site's problems come and go: so every other run, the bench makes the
+passive host passive1 down and its two services critical on both
+engines, and the runs between, up and OK. Both kinds are reported.
+
+  good   right every run
+  mixed  right in half the runs or more
+  poor   right in fewer than half, or a minute or more an answer
+
+--write puts the ratings into server/src/model-ratings.json, with today's
+date and the GPU memory each model needs (about: its file, a quarter more
+for its context, and a gigabyte).
+"""
+import argparse
+import datetime
+import http.cookiejar
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+PORT = 8095
+OLLAMA = os.environ.get("OLLAMA", "http://127.0.0.1:11434").rstrip("/")
+RATINGS = os.path.join(ROOT, "server", "src", "model-ratings.json")
+SLOW = 60
+
+
+class Session:
+    def __init__(self):
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.csrf = None
+
+    def call(self, method, path, body=None, timeout=30):
+        request = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method, data=None if body is None else json.dumps(body).encode())
+        request.add_header("Content-Type", "application/json")
+        if self.csrf:
+            request.add_header("X-Nuthatch-CSRF", self.csrf)
+        try:
+            with self.opener.open(request, timeout=timeout) as answer:
+                return answer.status, json.loads(answer.read() or b"null")
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read() or b"null")
+
+
+def set_passive(busy):
+    """passive1 down and its services critical, or up and OK, on both engines."""
+    now = int(time.time())
+    commands = [
+        f"COMMAND [{now}] PROCESS_HOST_CHECK_RESULT;passive1;{1 if busy else 0};bench",
+        f"COMMAND [{now}] PROCESS_SERVICE_CHECK_RESULT;passive1;a;{2 if busy else 0};bench",
+        f"COMMAND [{now}] PROCESS_SERVICE_CHECK_RESULT;passive1;b;{2 if busy else 0};bench",
+    ]
+    for engine in ("naemon", "checkd"):
+        for command in commands:
+            subprocess.run(["socat", "-", f"UNIX-CONNECT:{os.path.join(ROOT, 'dev', 'run', engine, 'live')}"], input=command + "\n\n", text=True, capture_output=True, timeout=10)
+    time.sleep(2)
+
+
+def sizes():
+    """Each Ollama model's file size in GB."""
+    with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=10) as answer:
+        return {m["name"]: m.get("size", 0) / 1e9 for m in json.load(answer).get("models", [])}
+
+
+def rated(name):
+    """A model's name as rated, as the server reads it: no :latest, nor the
+    -ctx12k of a copy with another context."""
+    name = name[: -len(":latest")] if name.endswith(":latest") else name
+    return re.sub(r"-ctx\d+k$", "", name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--runs", type=int, default=10)
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("models", nargs="+")
+    args = parser.parse_args()
+
+    have = sizes()
+    missing = [m for m in args.models if m not in have and f"{m}:latest" not in have]
+    if missing:
+        sys.exit(f"not in this Ollama (ollama pull them first): {', '.join(missing)}")
+
+    work = os.path.join(ROOT, "dev", "run", "bench")
+    os.makedirs(work, exist_ok=True)
+    store = os.path.join(work, "store.sqlite")
+    for leftover in (store, store + "-wal", store + "-shm"):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    config = open(os.path.join(HERE, "nuthatch.toml")).read()
+    lines = []
+    for line in config.splitlines():
+        if line.startswith("listen = "):
+            line = f'listen = "127.0.0.1:{PORT}"'
+        elif line.startswith("store = "):
+            line = f'store = "{store}"'
+        lines.append(line)
+    with open(os.path.join(work, "nuthatch.toml"), "w") as out:
+        out.write("\n".join(lines) + "\n")
+    log = open(os.path.join(work, "nuthatch.log"), "w")
+    server = subprocess.Popen(["node", "--disable-warning=ExperimentalWarning", "server/src/main.ts", "dev/run/bench/nuthatch.toml"], cwd=ROOT, stdout=log, stderr=log)
+    results = {}
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/v1/session", timeout=1)
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.1)
+        session = Session()
+        status, body = session.call("POST", "/api/v1/login", {"user": "admin", "password": "nuthatch-dev"})
+        if status != 200:
+            sys.exit(f"could not log in: {status} {body}")
+        session.csrf = body["csrf"]
+        for model in args.models:
+            runs = []
+            for n in range(args.runs):
+                busy = n % 2 == 0
+                set_passive(busy)
+                status, body = session.call("POST", "/api/v1/assistant/test", {"service": "ollama", "url": OLLAMA, "model": model}, timeout=600)
+                if status != 200:
+                    sys.exit(f"{model}: {status} {body}")
+                body["busy"] = busy
+                runs.append(body)
+                wrong = "; ".join(f"{c['question']}: {c['why']}" for c in body["checks"] if not c["ok"])
+                print(f"{model} run {n + 1} ({'busy' if busy else 'quiet'}): {'right' if body['ok'] else 'wrong'}, {body['seconds']} s{'; ' + wrong if wrong else ''}", flush=True)
+                for c in body["checks"]:
+                    if not c["ok"] and c.get("said"):
+                        print(f"    {c['question']} said: {' '.join(c['said'].split())[:200]}", flush=True)
+            right = sum(1 for r in runs if r["ok"])
+            seconds = sorted(r["seconds"] for r in runs)[len(runs) // 2]
+            rating = "poor" if right * 2 < len(runs) or seconds >= SLOW else "good" if right == len(runs) else "mixed"
+            size = have.get(model, have.get(f"{model}:latest", 0))
+            busy_right = sum(1 for r in runs if r["ok"] and r["busy"])
+            quiet_right = right - busy_right
+            busy_runs = sum(1 for r in runs if r["busy"])
+            results[rated(model)] = {"rating": rating, "gpu_gb": math.ceil(size * 1.25 + 1), "right": f"{right}/{len(runs)}", "busy": f"{busy_right}/{busy_runs}", "quiet": f"{quiet_right}/{len(runs) - busy_runs}", "seconds": seconds}
+    finally:
+        set_passive(False)
+        server.terminate()
+        server.wait()
+
+    print()
+    print(f"{'model':32} {'rating':7} {'right':6} {'busy':5} {'quiet':6} {'s/answer':9} gpu GB")
+    for name, r in results.items():
+        print(f"{name:32} {r['rating']:7} {r['right']:6} {r['busy']:5} {r['quiet']:6} {r['seconds']:<9} {r['gpu_gb']}")
+    if args.write:
+        with open(RATINGS) as f:
+            file = json.load(f)
+        for name, r in results.items():
+            file["models"][name] = {"rating": r["rating"], "gpu_gb": r["gpu_gb"]}
+        file["tested"] = datetime.date.today().isoformat()
+        with open(RATINGS, "w") as f:
+            json.dump(file, f, indent=2)
+            f.write("\n")
+        print(f"\nwritten to {os.path.relpath(RATINGS, ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

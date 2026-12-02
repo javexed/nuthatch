@@ -35,10 +35,25 @@ The model field suggests the models the service lists.
   (as OpenAI-compatible) this cannot be set, so use Ollama's own.
 - Ollama is asked with thinking off: on small models it takes most of
   an answer's time.
-- The model has to call tools: on Ollama, one whose page lists "tools"
-  (Qwen 3, Llama 3.1 and later, Mistral and others). Small local models
-  follow the instructions less closely than Claude: they may write
-  Markdown, or state a value they did not read.
+- The model has to call tools. With Ollama, the model list shows each
+  model's size and colour: **green** did well in tests, **yellow** was
+  right sometimes or is untested, **red** did poorly, or calls no tools
+  and cannot be chosen.
+  **Get a model** has Ollama fetch one by its name (`qwen3:8b`) and
+  suggests the green ones not there yet, with the GPU memory each needs;
+  a model is gigabytes, and leaving the page stops it.
+- **Test** tries the chosen model on this site: it asks which hosts are
+  down (names, or none) and how many services are critical (the number
+  alone), answers nuthatch reads too, before and after, and checks that
+  the model looked them up, answered as asked, and got them right. A
+  failure of the service (unreachable, a key refused) is said, and not
+  held against the model. It takes
+  under a minute for a good model, a few for a slow one. A model tested
+  here is green or red by that test, whatever the list below says. Small
+  local models follow the instructions less closely than Claude: they may
+  write Markdown, or state a value they did not read.
+- Which Ollama model: see [Models that do well](#models-that-do-well).
+- Which Claude model: Opus answers best, Sonnet costs less, Haiku least.
 
 The key is kept in the store and never shown again; Remove key takes it
 away. Turning it off keeps the settings for when it is turned on again.
@@ -87,3 +102,33 @@ most that can do is a misleading answer.
   for the models that have one (Opus 5 and later, Sonnet 5.5, Fable).
 - Each change of the settings is in the audit log: service, address,
   model, and whether a key was set, kept or removed.
+
+## Models that do well
+
+How Ollama models did on the demo site with `dev/assistant-bench`: ten
+runs of the Test above each, every other one with a host down and two
+services critical that the bench sets itself (busy), the others without
+(quiet; the demo site has problems of its own then too). These are the
+ratings the list's colours come from, in `server/src/model-ratings.json`:
+good is right every run, mixed right in half or more, poor in fewer.
+GPU memory is what the model needs to run on the GPU alone; with less,
+Ollama runs part of it on the CPU, right as often but slower.
+
+| Model | GPU memory | Right | Busy | Quiet | Time per answer | Rating |
+|---|---|---|---|---|---|---|
+| `ornith:9b` | 9 GB | 6 of 10 | 3 of 5 | 3 of 5 | about 11 s | mixed |
+| `qwen3.5:4b` | 6 GB | 2 of 10 | 1 of 5 | 1 of 5 | about 9 s | poor |
+| `qwen3:8b` | 8 GB | 0 of 10 | | | about 3 s | poor: says none are down when some are, miscounts |
+| `gemma4:e4b`, `granite4:tiny-h` | 7 to 10 GB | 0 of 10 | | | under 10 s | poor: wrong answers |
+| `mistral:7b`, `granite3.3:8b`, `gemma4:e2b` | 7 to 8 GB | 0 of 10 | | | under 10 s | poor: looked nothing up |
+| `qwen3-vl:8b` | 9 GB | | | | minutes | poor: too slow |
+
+Tested on 2026-12-01 with an 8 GB GPU. No model that fits 8 GB was right
+every time, nor even reliably: for a site with problems, a small local
+model is a guess. Larger models (16 GB and more) are not rated yet, nor
+the families that need a newer Ollama than 0.32 (bonsai-2, mimo, nimble,
+nemotron-3.5), nor Claude; Test rates any of them on a site.
+
+To rate others: `dev/up naemon`, `dev/up checkd`, pull the models, then
+`dev/assistant-bench --write MODEL...`.
+

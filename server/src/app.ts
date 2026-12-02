@@ -1097,10 +1097,50 @@ export function buildApp(deps: Deps): Hono<Env> {
   app.post('/api/v1/assistant/models', async (c) => {
     const { assistant } = await assistantAdmin(c)
     try {
-      return c.json({ models: await assistant.offered(await body(c), c.req.raw.signal) })
+      return c.json(await assistant.offered(await body(c), c.req.raw.signal))
     } catch (err) {
       if (err instanceof ModelError) throw new Refused(failure(err))
       throw err
+    }
+  })
+
+  // Ollama fetches a model, for config_edit: its progress as it comes. A
+  // model is gigabytes: stopped when the page goes.
+  app.post('/api/v1/assistant/pull', async (c) => {
+    const { user, assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    const progress = assistant.pull(sent, sent.name, c.req.raw.signal)
+    deps.store.audit(user, '', 'assistant model pull', String(sent.name).slice(0, 200))
+    return streamSSE(c, async (stream) => {
+      try {
+        for await (const step of progress) await stream.writeSSE({ event: 'progress', data: JSON.stringify({ kind: 'progress', ...step }) })
+        await stream.writeSSE({ event: 'done', data: JSON.stringify({ kind: 'done' }) })
+        deps.store.audit(user, '', 'assistant model pulled', String(sent.name).slice(0, 200))
+      } catch (err) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ kind: 'error', error: err instanceof ModelError ? failure(err) : err instanceof Error ? err.message : String(err) }) })
+      }
+    })
+  })
+
+  // A model tried on this site, for config_edit: two questions whose
+  // answers are known, looked up as the user. Takes a few minutes at most.
+  app.post('/api/v1/assistant/test', async (c) => {
+    const { user, assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    const reader: Reader = {
+      query: (query) => queryAs(user, query),
+      graph: (backend, host, service, hours) => graphAs(user, backend, host, service, hours),
+    }
+    let usage = ''
+    let outcome = 'not finished'
+    try {
+      const result = await assistant.test(user, sent, reader, c.req.raw.signal, (steps, input, output) => {
+        usage = `; ${steps} steps, ${input} tokens in, ${output} out`
+      })
+      outcome = result.ok ? 'right' : 'wrong'
+      return c.json(result)
+    } finally {
+      deps.store.audit(user, '', 'assistant model test', `${String(sent.model).slice(0, 200)}: ${outcome}${usage}`)
     }
   })
 
