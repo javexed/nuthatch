@@ -233,6 +233,39 @@ and, as root (tailscale serves a socket only for root):
 Funnel, which opens a service to the internet, sends no such header:
 there everyone logs in with a password.
 
+## Signed in by a proxy (Authentik, ...)
+
+A proxy on the same machine that signs users in itself, such as Caddy
+asking Authentik (`forward_auth`), can name the user in a header. With a
+`[proxy_login]` table, the user it names gets a session without a
+password, as with Tailscale. The proxy proves itself with a secret in a
+second header, which only it and nuthatch hold: a program on the machine
+that can reach nuthatch's port cannot name a user without it. The proxy
+must drop both headers when a client sends them, and decides who may
+reach nuthatch at all; nuthatch's `[roles]` decide what each may do.
+
+    listen = "127.0.0.1:7780"
+    behind_proxy = true
+
+    [proxy_login]
+    name = "Authentik"
+    user_header = "X-Authentik-Username"
+    secret_file = "/etc/nuthatch/proxy-secret"
+
+The secret file is one word of at least 32 letters, readable by nuthatch
+and not by everyone (nuthatch refuses it otherwise). In Caddy:
+
+    nuthatch.example.test {
+        request_header -X-Authentik-*
+        reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9090
+        forward_auth 127.0.0.1:9090 {
+            uri /outpost.goauthentik.io/auth/caddy
+            copy_headers X-Authentik-Username
+        }
+        request_header X-Nuthatch-Proxy-Auth {file./etc/nuthatch/proxy-secret}
+        reverse_proxy 127.0.0.1:7780
+    }
+
 ## As an app on a phone or desktop (PWA)
 
 Served over HTTPS, nuthatch can be installed from the browser: Chrome's
@@ -284,6 +317,10 @@ here and in the Android app, are made from `docs/logo.svg` by
 - `[tailscale]`, `users = { "ann@example.test" = "ann" }`: behind
   `tailscale serve`, these tailnet logins are let in without a password,
   as the users named (see below).
+- `[proxy_login]`, `name`, `user_header`, `secret_file` (and
+  `secret_header`, `X-Nuthatch-Proxy-Auth` unless given): behind a proxy
+  on this machine that signs users in, the user it names along with its
+  secret is let in without a password (see above).
 - `dev_user = "admin"` in place of `htpasswd`: nobody logs in and everyone
   is that user. For trying things on one machine; refused otherwise.
 - `[roles]`: see [docs/permissions.md](docs/permissions.md).

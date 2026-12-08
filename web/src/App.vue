@@ -101,7 +101,7 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
     </nav>
     <ConnectionDot />
     <RouterLink :to="{ name: 'device' }" class="who" title="This device: notifications, tokens">{{ session.session.user }}</RouterLink>
-    <button v-if="!session.session.by_tailnet" type="button" class="plain logout" @click="logout">Log out</button>
+    <button v-if="!session.session.by_proxy && !session.session.by_tailnet" type="button" class="plain logout" @click="logout">Log out</button>
   </header>
   <div v-if="updateReady" class="update" role="status">
     A new version of nuthatch is ready.

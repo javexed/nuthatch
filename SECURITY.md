@@ -67,6 +67,12 @@ maintainer and no promised time to answer. Only the newest commit of
   (until deleted): see below. A session is a cookie; anything that
   changes something also needs the session's CSRF value. The phone app
   and scripts use tokens, made and taken away on the "This device" page.
+- With `[proxy_login]`, a proxy on the machine names users in a header,
+  and nuthatch believes it only with the proxy's secret in another
+  header (compared by its SHA-256, in constant time). Whoever holds the
+  secret file can be any user: keep it readable by nuthatch and the proxy
+  only. Who may get through at all is the proxy's decision; nuthatch's
+  `[roles]` still decide what each user may do.
 - nuthatch speaks plain HTTP and refuses to listen beyond the machine
   unless `behind_proxy = true` says a proxy in front does TLS.
 - `[tailscale]` trusts the header `Tailscale-User-Login`. That is only

@@ -38,6 +38,7 @@ describe('a mistyped config file', () => {
     expect(refused(`${backend}[tls]\nself_signd = true\n`)).toMatch(/\[tls\] has no setting 'self_signd'/)
     expect(refused(`${backend}[tls]\ncert = "/x"\nkey = "/y"\nnames = ["a"]\n`)).toMatch(/names is for self_signed/)
     expect(refused(`${backend}[tls]\nself_signed = true\nnames = ["a b"]\n`)).toMatch(/names is a list/)
+    expect(refused(`${backend}[proxy_login]\nname = "Authentik"\nuser_header = "X-Authentik-Username"\nsecret_file = "${join(dir, 'peer.key')}"\n`)).toMatch(/\[proxy_login\] is for a listen on this machine behind the proxy/)
     // A start of nuthatch for each: seconds apiece on a slow CI runner.
   }, 60000)
 

@@ -198,3 +198,59 @@ export function tailnetUsers(table: unknown): Map<string, string> {
   }
   return out
 }
+
+/**
+ * A proxy on this machine that signs users in itself (Authentik's forward
+ * auth behind Caddy, for one) and names the user in a header. Anything on
+ * the machine could send such a header, so the proxy also sends a secret
+ * that only it and nuthatch hold; nuthatch keeps the secret's hash.
+ */
+export interface ProxyLogin {
+  /** Who signs users in, as the pages say it: "Signed in by Authentik". */
+  name: string
+  /** The header that names the user (lower case). */
+  userHeader: string
+  /** The header with the secret (lower case). */
+  secretHeader: string
+  secretHash: Buffer
+}
+
+// Headers nuthatch reads for something else: a proxy's may not be one of them.
+const OWN_HEADERS = ['authorization', 'cookie', 'host', 'tailscale-user-login', 'x-nuthatch-user', 'x-nuthatch-csrf', 'x-forwarded-for']
+const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/
+
+function sha256(text: string): Buffer {
+  return createHash('sha256').update(text).digest()
+}
+
+/**
+ * The [proxy_login] table of the config: `name`, `user_header`,
+ * `secret_file`, and `secret_header` (X-Nuthatch-Proxy-Auth unless
+ * given). `readSecret` reads the secret file.
+ */
+export function proxyLogin(table: unknown, readSecret: (file: string) => string): ProxyLogin {
+  if (typeof table !== 'object' || table === null || Array.isArray(table)) throw new Error('[proxy_login] is a table')
+  const { name, user_header: userHeader, secret_header: secretHeader = 'X-Nuthatch-Proxy-Auth', secret_file: secretFile, ...rest } = table as Record<string, unknown>
+  const unknown = Object.keys(rest)
+  if (unknown.length > 0) throw new Error(`[proxy_login] has no setting ${unknown.join(', ')}`)
+  // eslint-disable-next-line no-control-regex
+  if (typeof name !== 'string' || name.trim() === '' || name.length > 32 || /[\u0000-\u001f\u007f<>]/.test(name)) {
+    throw new Error('[proxy_login] name is who signs users in, such as "Authentik"')
+  }
+  for (const [key, value] of [['user_header', userHeader], ['secret_header', secretHeader]] as const) {
+    if (typeof value !== 'string' || !HEADER_NAME.test(value)) throw new Error(`[proxy_login] ${key} is a header's name`)
+    if (OWN_HEADERS.includes(value.toLowerCase())) throw new Error(`[proxy_login] ${key}: nuthatch reads ${value} for something else`)
+  }
+  if ((userHeader as string).toLowerCase() === (secretHeader as string).toLowerCase()) throw new Error('[proxy_login] user_header and secret_header are two headers')
+  if (typeof secretFile !== 'string' || secretFile === '') throw new Error('[proxy_login] secret_file is the file that holds the secret the proxy sends')
+  const secret = readSecret(secretFile).trim()
+  if (secret.length < 32 || /\s/.test(secret)) throw new Error(`[proxy_login] ${secretFile}: a secret is one word of at least 32 letters`)
+  return { name: name.trim(), userHeader: (userHeader as string).toLowerCase(), secretHeader: (secretHeader as string).toLowerCase(), secretHash: sha256(secret) }
+}
+
+/** The user the proxy names, when the request carries the proxy's secret; else undefined. */
+export function proxiedUser(login: ProxyLogin, header: (name: string) => string | undefined): string | undefined {
+  const secret = header(login.secretHeader)
+  if (secret === undefined || !timingSafeEqual(sha256(secret.trim()), login.secretHash)) return undefined
+  return header(login.userHeader)?.trim() || undefined
+}

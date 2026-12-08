@@ -12,7 +12,7 @@ import * as unixcrypt from 'unixcrypt'
 import { describe, expect, it } from 'vitest'
 import { Agents, pinOf } from './agents.ts'
 import { buildApp, hostsOnly } from './app.ts'
-import { Htpasswd, Limiter, tailnetUsers, verify } from './auth.ts'
+import { Htpasswd, Limiter, proxyLogin, tailnetUsers, verify } from './auth.ts'
 import type { Backend } from './backend.ts'
 import { checkCommand, isService } from './commands.ts'
 import { CATALOGUE_NAMES, catalogueFile, pluginsDir } from './catalogue.ts'
@@ -352,6 +352,69 @@ describe('the HTTP side', () => {
     expect(() => tailnetUsers({ users: ['a@x.test'] })).toThrow(/table of tailnet logins/)
     expect(() => tailnetUsers({ users: { 'a b': 'ann' } })).toThrow(/no tailnet login/)
     expect(() => tailnetUsers({ users: { 'a@x.test': 'ann;x' } })).toThrow(/user's name/)
+  })
+
+  it('lets a user a proxy names in without a password, only with the proxy\'s secret', async () => {
+    const backend = fake('site', (request) => (request.startsWith('GET status') ? [['1.5.2', '1.5.1', 1]] : [['web1']]))
+    const store = new Store(':memory:')
+    const SECRET = 'a'.repeat(40)
+    const app = buildApp({
+      backends: [backend],
+      store,
+      events: new Events([]),
+      roles: new RolesConfig({ authorized_for_all_hosts: ['*'] }),
+      limiter: new Limiter(),
+      cookieSecure: true,
+      proxyLogin: proxyLogin({ name: 'Authentik', user_header: 'X-Authentik-Username', secret_file: 'secret' }, () => `${SECRET}\n`),
+    })
+    const proxy = (user: string, more: Record<string, string> = {}) => ({ 'X-Authentik-Username': user, 'X-Nuthatch-Proxy-Auth': SECRET, ...more })
+    const cookieOf = (response: Response) => response.headers.get('set-cookie')?.match(/nuthatch_session=([^;]*)/)?.[1] ?? ''
+
+    // The proxy's user, with its secret, gets a session: cookie and CSRF value.
+    const first = await app.request('/api/v1/session', { headers: proxy('ann') })
+    expect(first.status).toBe(200)
+    const session = (await first.json()) as { user: string; csrf: string; by_proxy: string; by_tailnet: boolean }
+    expect(session).toMatchObject({ user: 'ann', by_proxy: 'Authentik', by_tailnet: false })
+    const cookie = cookieOf(first)
+    expect(store.session(cookie)?.user).toBe('ann')
+
+    // What changes things still needs the CSRF value.
+    const query = (headers: Record<string, string>) =>
+      app.request('/api/v1/query', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ table: 'hosts', columns: ['name'] }) })
+    expect((await query(proxy('ann', { Cookie: `nuthatch_session=${cookie}` }))).status).toBe(403)
+    expect((await query(proxy('ann', { Cookie: `nuthatch_session=${cookie}`, 'X-Nuthatch-CSRF': session.csrf }))).status).toBe(200)
+
+    // Without the secret, or with another, the header names nobody.
+    expect((await app.request('/api/v1/session', { headers: { 'X-Authentik-Username': 'ann' } })).status).toBe(401)
+    expect((await app.request('/api/v1/session', { headers: proxy('ann', { 'X-Nuthatch-Proxy-Auth': 'b'.repeat(40) }) })).status).toBe(401)
+    expect((await app.request('/api/v1/session', { headers: { 'X-Nuthatch-Proxy-Auth': SECRET } })).status).toBe(401)
+    // A name that cannot be a user's is nobody.
+    expect((await app.request('/api/v1/session', { headers: proxy('ann;bob') })).status).toBe(401)
+
+    // Someone else on the same browser: ann's session ends, bob's begins.
+    const other = await app.request('/api/v1/session', { headers: proxy('bob', { Cookie: `nuthatch_session=${cookie}` }) })
+    expect(((await other.json()) as { user: string }).user).toBe('bob')
+    expect(store.session(cookie)).toBeNull()
+
+    // A token says who it is for, whatever the proxy says.
+    const token = store.newToken('bob', 'phone').token
+    const byToken = await app.request('/api/v1/session', { headers: proxy('ann', { Authorization: `Bearer ${token}` }) })
+    expect(((await byToken.json()) as { user: string; by_proxy?: string }).user).toBe('bob')
+  })
+
+  it('reads the [proxy_login] table strictly', () => {
+    const secret = () => 'x'.repeat(32)
+    const good = { name: 'Authentik', user_header: 'X-Authentik-Username', secret_file: 'f' }
+    expect(proxyLogin(good, secret)).toMatchObject({ name: 'Authentik', userHeader: 'x-authentik-username', secretHeader: 'x-nuthatch-proxy-auth' })
+    expect(proxyLogin({ ...good, secret_header: 'X-Caddy-Secret' }, secret).secretHeader).toBe('x-caddy-secret')
+    expect(() => proxyLogin({ ...good, trust_all: true }, secret)).toThrow(/no setting trust_all/)
+    expect(() => proxyLogin({ ...good, name: '' }, secret)).toThrow(/who signs users in/)
+    expect(() => proxyLogin({ ...good, user_header: 'X Bad' }, secret)).toThrow(/header's name/)
+    expect(() => proxyLogin({ ...good, user_header: 'Authorization' }, secret)).toThrow(/something else/)
+    expect(() => proxyLogin({ ...good, secret_header: 'x-authentik-username' }, secret)).toThrow(/two headers/)
+    expect(() => proxyLogin({ name: 'A', user_header: 'X-U' }, secret)).toThrow(/secret_file/)
+    expect(() => proxyLogin(good, () => 'short')).toThrow(/at least 32/)
+    expect(() => proxyLogin(good, () => 'has a space in it, and is long enough')).toThrow(/one word/)
   })
 
   it('asks for the CSRF value with a cookie, not with a token', async () => {

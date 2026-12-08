@@ -55,7 +55,7 @@ watch(() => route.fullPath, close)
         <RouterLink v-for="page in more" :key="page.name" :to="page.to">{{ page.label }}</RouterLink>
       </nav>
       <div class="sheet-foot">
-        <span v-if="session.session?.by_tailnet" class="who">Signed in by Tailscale as <strong>{{ session.session.user }}</strong></span>
+        <span v-if="session.session?.by_proxy || session.session?.by_tailnet" class="who">Signed in by {{ session.session.by_proxy ?? 'Tailscale' }} as <strong>{{ session.session.user }}</strong></span>
         <template v-else>
           <span class="who">Logged in as <strong>{{ session.session?.user }}</strong></span>
           <button type="button" @click="emit('logout')">Log out</button>

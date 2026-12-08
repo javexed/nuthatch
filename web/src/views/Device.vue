@@ -99,7 +99,7 @@ watch(theme, setTheme)
 
 <template>
   <h1>This device</h1>
-  <p class="by">Logged in as <strong>{{ session.session?.user }}</strong><template v-if="session.session?.by_tailnet">, by Tailscale</template>.</p>
+  <p class="by">Logged in as <strong>{{ session.session?.user }}</strong><template v-if="session.session?.by_proxy || session.session?.by_tailnet">, by {{ session.session.by_proxy ?? 'Tailscale' }}</template>.</p>
   <section class="card device" aria-label="Notifications">
     <h2>Notifications</h2>
     <p v-if="error" class="error" role="alert">{{ error }}</p>

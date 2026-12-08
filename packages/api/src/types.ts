@@ -33,6 +33,8 @@ export interface Session {
   csrf: string | null
   /** Known by the tailnet identity, through tailscale serve: logging out would only log in again. */
   by_tailnet?: boolean
+  /** Signed in by a proxy in front (Tailscale, or [proxy_login]'s, such as Authentik): logging out would only sign in again. */
+  by_proxy?: string
   version: string
   commands: string[]
   tables: string[]
