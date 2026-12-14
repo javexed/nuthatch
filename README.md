@@ -270,6 +270,8 @@ and not by everyone (nuthatch refuses it otherwise). In Caddy:
 
 Served over HTTPS, nuthatch can be installed from the browser: Chrome's
 "Install app" or "Add to home screen", Safari's "Add to Home Screen".
+Where the browser offers to install it (Chrome, Edge), nuthatch shows an
+**Install** button in the top bar and on This device.
 `web/public` holds the manifest, the icons and a service worker that
 keeps only the interface's own files, never monitoring data. An
 installed copy keeps itself up to date: each build writes
