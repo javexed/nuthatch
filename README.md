@@ -41,9 +41,9 @@ carries it on with the languages, models and ways of working of today:
 
 ## Where it stands
 
-Version 0.2.0. Each change is tested
+Version 0.3.0. Each change is tested
 in a browser, at desk and phone width, and for every kind of user,
-against Naemon Core 1.5.2 and checkd; CI runs the types and the unit
+against Naemon Core 1.6.0 and checkd; CI runs the types and the unit
 tests. The store is migrated from one version to the next; the config
 file's keys may still change before 1.0. Nagios Core needs a Livestatus
 module of its own and has not been tried. Several sites, agents and the
@@ -233,10 +233,45 @@ and, as root (tailscale serves a socket only for root):
 Funnel, which opens a service to the internet, sends no such header:
 there everyone logs in with a password.
 
+## Signed in by a proxy (Authentik, ...)
+
+A proxy on the same machine that signs users in itself, such as Caddy
+asking Authentik (`forward_auth`), can name the user in a header. With a
+`[proxy_login]` table, the user it names gets a session without a
+password, as with Tailscale. The proxy proves itself with a secret in a
+second header, which only it and nuthatch hold: a program on the machine
+that can reach nuthatch's port cannot name a user without it. The proxy
+must drop both headers when a client sends them, and decides who may
+reach nuthatch at all; nuthatch's `[roles]` decide what each may do.
+
+    listen = "127.0.0.1:7780"
+    behind_proxy = true
+
+    [proxy_login]
+    name = "Authentik"
+    user_header = "X-Authentik-Username"
+    secret_file = "/etc/nuthatch/proxy-secret"
+
+The secret file is one word of at least 32 letters, readable by nuthatch
+and not by everyone (nuthatch refuses it otherwise). In Caddy:
+
+    nuthatch.example.test {
+        request_header -X-Authentik-*
+        reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9090
+        forward_auth 127.0.0.1:9090 {
+            uri /outpost.goauthentik.io/auth/caddy
+            copy_headers X-Authentik-Username
+        }
+        request_header X-Nuthatch-Proxy-Auth {file./etc/nuthatch/proxy-secret}
+        reverse_proxy 127.0.0.1:7780
+    }
+
 ## As an app on a phone or desktop (PWA)
 
 Served over HTTPS, nuthatch can be installed from the browser: Chrome's
 "Install app" or "Add to home screen", Safari's "Add to Home Screen".
+Where the browser offers to install it (Chrome, Edge), nuthatch shows an
+**Install** button in the top bar and on This device.
 `web/public` holds the manifest, the icons and a service worker that
 keeps only the interface's own files, never monitoring data. An
 installed copy keeps itself up to date: each build writes
@@ -284,6 +319,10 @@ here and in the Android app, are made from `docs/logo.svg` by
 - `[tailscale]`, `users = { "ann@example.test" = "ann" }`: behind
   `tailscale serve`, these tailnet logins are let in without a password,
   as the users named (see below).
+- `[proxy_login]`, `name`, `user_header`, `secret_file` (and
+  `secret_header`, `X-Nuthatch-Proxy-Auth` unless given): behind a proxy
+  on this machine that signs users in, the user it names along with its
+  secret is let in without a password (see above).
 - `dev_user = "admin"` in place of `htpasswd`: nobody logs in and everyone
   is that user. For trying things on one machine; refused otherwise.
 - `[roles]`: see [docs/permissions.md](docs/permissions.md).

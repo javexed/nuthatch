@@ -8,7 +8,7 @@
 
 import { networksOf, ufwGaps } from './reach.ts'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { createServer as createHttpsServer } from 'node:https'
 import { isIP } from 'node:net'
 import { hostname as osHostname } from 'node:os'
@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createAdaptorServer, serve } from '@hono/node-server'
 import { parse } from 'smol-toml'
 import { type Peer, VERSION, buildApp, hostsOnly, userName } from './app.ts'
-import { Htpasswd, Limiter, tailnetUsers } from './auth.ts'
+import { Htpasswd, Limiter, type ProxyLogin, proxyLogin, tailnetUsers } from './auth.ts'
 import { Agents, type Pin, pinOf } from './agents.ts'
 import { Assistant, DEFAULT_MODEL, EFFORTS, type Effort } from './assistant.ts'
 import { HostSetup } from './hostsetup.ts'
@@ -27,13 +27,14 @@ import { PathMap } from './nagioscfg.ts'
 import { Events } from './events.ts'
 import { RolesConfig } from './policy.ts'
 import { Graphs } from './graphs.ts'
+import { Pause } from './pause.ts'
 import { Pusher } from './push.ts'
 import { RemoteSite } from './remote.ts'
 import { Store } from './store.ts'
 import { certId, fingerprint, keptSelfSigned, machineNames } from './tls.ts'
 
 const USAGE = 'usage: nuthatch <config file>\n\nSee README.md for the config file.'
-const KEYS = ['agents', 'listen', 'web_root', 'store', 'htpasswd', 'dev_user', 'behind_proxy', 'tls', 'tailscale', 'notifications', 'graphs', 'assistant', 'roles', 'backend', 'peer', 'app_origins']
+const KEYS = ['agents', 'listen', 'web_root', 'store', 'htpasswd', 'dev_user', 'behind_proxy', 'tls', 'tailscale', 'proxy_login', 'notifications', 'graphs', 'assistant', 'roles', 'backend', 'peer', 'app_origins']
 
 function fail(message: string): never {
   console.error(message)
@@ -321,6 +322,24 @@ function main(): void {
     }
   }
 
+  // Logins named by a proxy on this machine, which proves itself with a
+  // secret: only behind that proxy, on a loopback listen or a socket.
+  let byProxy: ProxyLogin | undefined
+  if (config.proxy_login !== undefined) {
+    if (!local || !behindProxy) {
+      fail('[proxy_login] is for a listen on this machine behind the proxy that signs users in: set behind_proxy = true and listen on unix:<path> or 127.0.0.1')
+    }
+    try {
+      byProxy = proxyLogin(config.proxy_login, (file) => {
+        if ((statSync(file).mode & 0o004) !== 0) throw new Error(`${file} is readable by everyone: it holds the proxy's secret`)
+        return readFileSync(file, 'utf8')
+      })
+    } catch (err) {
+      fail(`${path}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    console.error(`logins named by ${byProxy.name} (${byProxy.userHeader}) without a password`)
+  }
+
   if (!Array.isArray(appOrigins) || appOrigins.some((o) => typeof o !== 'string' || !/^[a-z]+:\/\/[^/]+$/.test(o))) {
     fail(`${path}: app_origins is a list of origins, such as "capacitor://localhost"`)
   }
@@ -377,6 +396,7 @@ function main(): void {
     htpasswd,
     devUser,
     tailscaleUsers,
+    proxyLogin: byProxy,
     cookieSecure: behindProxy || tlsConfig !== undefined,
     behindProxy,
     webRoot: webRoot === undefined ? undefined : resolve(webRoot),
@@ -450,6 +470,11 @@ function main(): void {
     })
   }
   server.on('error', (err) => fail(`cannot listen at ${listen}: ${err.message}`))
+  // A pause of every notification ends when its time is up.
+  const pause = new Pause(store, backends)
+  setInterval(() => {
+    pause.tick().catch((err: unknown) => console.error(`notifications: cannot resume: ${err instanceof Error ? err.message : String(err)}`))
+  }, 15000).unref()
   // New agents' tokens: in use once their agent has connected, taken back
   // when never used.
   setInterval(() => {

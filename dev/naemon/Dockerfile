@@ -2,8 +2,8 @@
 # nuthatch against. Not part of nuthatch.
 FROM debian:13-slim
 
-ARG NAEMON_CORE_VERSION=1.5.2-1
-ARG NAEMON_LIVESTATUS_VERSION=1.5.1-1
+ARG NAEMON_CORE_VERSION=1.6.0-1
+ARG NAEMON_LIVESTATUS_VERSION=1.6.0-1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \

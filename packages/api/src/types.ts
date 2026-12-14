@@ -33,6 +33,8 @@ export interface Session {
   csrf: string | null
   /** Known by the tailnet identity, through tailscale serve: logging out would only log in again. */
   by_tailnet?: boolean
+  /** Signed in by a proxy in front (Tailscale, or [proxy_login]'s, such as Authentik): logging out would only sign in again. */
+  by_proxy?: string
   version: string
   commands: string[]
   tables: string[]
@@ -511,6 +513,15 @@ export interface PushState {
   /** The server's public key, which a browser subscribes with. */
   key?: string
   devices: { name: string; created: number; endpoint: string }[]
+}
+
+/** Every notification held back for a while (the engines send none). */
+export interface PauseState {
+  paused: boolean
+  /** When it ends, in seconds since 1970; without it, when somebody resumes. */
+  until?: number
+  /** Whether this user may pause and resume (the role system_commands). */
+  may: boolean
 }
 
 /** A number of a check's performance data over time. */

@@ -729,3 +729,8 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   input.switch, input.switch::before { transition: none; }
 }
+
+/* Every notification held back: said in the bar for as long as it lasts. */
+.bar .paused-note { padding: 0.15rem 0.6rem; border-radius: 1rem; background: var(--warning); color: var(--card); font-size: 0.85rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.device .paused { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
+.device .pauses { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
