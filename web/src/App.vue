@@ -5,6 +5,7 @@ import AssistantPanel from './components/AssistantPanel.vue'
 import BottomBar from './components/BottomBar.vue'
 import ConnectionDot from './components/ConnectionDot.vue'
 import { pulled } from './lib/gestures'
+import { install, installable } from './lib/install'
 import { updateReady, watchForUpdates } from './lib/update'
 import { useAssistant } from './stores/assistant'
 import { useLive } from './stores/live'
@@ -100,6 +101,7 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
       <RouterLink v-if="session.session.config_backends.length > 0" :to="{ name: 'config' }">Config</RouterLink>
     </nav>
     <ConnectionDot />
+    <button v-if="installable" type="button" class="quiet" @click="install">Install</button>
     <RouterLink :to="{ name: 'device' }" class="who" title="This device: notifications, tokens">{{ session.session.user }}</RouterLink>
     <button v-if="!session.session.by_proxy && !session.session.by_tailnet" type="button" class="plain logout" @click="logout">Log out</button>
   </header>

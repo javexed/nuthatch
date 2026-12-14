@@ -6,6 +6,7 @@ import type { PushState } from '@nuthatch/api'
 import { ApiError } from '@nuthatch/api'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ago } from '../lib/format'
+import { byHand, install, installable } from '../lib/install'
 import { THEMES, savedTheme, setTheme } from '../lib/theme'
 import { api, useSession } from '../stores/session'
 import TokensCard from '../components/TokensCard.vue'
@@ -17,6 +18,8 @@ const busy = ref(false)
 const notice = ref('')
 const error = ref('')
 
+// On an iPhone or iPad the app is added from Safari's Share menu.
+const hand = byHand(navigator.userAgent, navigator.maxTouchPoints, window.matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true)
 const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 const blocked = ref(supported && Notification.permission === 'denied')
 const here = computed(() => state.value?.devices.some((d) => d.endpoint === mine.value) ?? false)
@@ -125,6 +128,11 @@ watch(theme, setTheme)
         <p v-if="state.devices.length > 0"><button type="button" class="quiet" :disabled="busy" @click="test">Send a test</button></p>
       </template>
     </template>
+  </section>
+  <section v-if="installable || hand" class="card device" aria-label="App">
+    <h2>App</h2>
+    <p v-if="installable"><button type="button" @click="install">Install</button></p>
+    <p v-else>Share, then Add to Home Screen</p>
   </section>
   <section class="card device" aria-label="Theme">
     <h2>Theme</h2>
