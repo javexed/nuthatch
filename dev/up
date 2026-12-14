@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the demo site (dev/objects.cfg) on an engine, for trying nuthatch:
 #
-#   dev/up naemon    Naemon Core 1.5.2 with Livestatus, in a container
+#   dev/up naemon    Naemon Core 1.6.0 with Livestatus, in a container
 #                    without a network
 #   dev/up checkd    checkd, built from ../checkd (or $CHECKD)
 #
@@ -43,7 +43,7 @@ CFG
 
 case $engine in
 naemon)
-    image=nuthatch-dev-naemon:1.5.2
+    image=nuthatch-dev-naemon:1.6.0
     docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here/naemon" >/dev/null
     mkdir -p "$run/checkresults"
     main /site /run-site > "$run/naemon.cfg"

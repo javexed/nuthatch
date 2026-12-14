@@ -43,7 +43,7 @@ carries it on with the languages, models and ways of working of today:
 
 Version 0.2.0. Each change is tested
 in a browser, at desk and phone width, and for every kind of user,
-against Naemon Core 1.5.2 and checkd; CI runs the types and the unit
+against Naemon Core 1.6.0 and checkd; CI runs the types and the unit
 tests. The store is migrated from one version to the next; the config
 file's keys may still change before 1.0. Nagios Core needs a Livestatus
 module of its own and has not been tried. Several sites, agents and the
