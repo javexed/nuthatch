@@ -23,6 +23,7 @@ import { open as openProposals, plan, readInventory } from './proposals.ts'
 import { Events } from './events.ts'
 import { Graphs, thin } from './graphs.ts'
 import { PathMap, mainWith, parseObjects, templates, writeObjects } from './nagioscfg.ts'
+import { Pause } from './pause.ts'
 import { RolesConfig, access, checkColumns, checkHeaders } from './policy.ts'
 import { Pusher, digestOf, messageOf, parseNotice } from './push.ts'
 import { compare, limits, merge, rows, stats } from './query.ts'
@@ -2385,5 +2386,84 @@ describe('whether a host can reach this machine for its agent', () => {
     server.close()
     expect(readProbe(output)).toEqual({ reached: [], missed: new Map([['127.0.0.1', [shut]]]) })
     expect(readProbe('reach 198.51.100.69\r\nmiss 203.0.113.198 4730\n')).toEqual({ reached: ['198.51.100.69'], missed: new Map([['203.0.113.198', [4730]]]) })
+  })
+})
+
+describe('every notification held back for a while', () => {
+  /** An engine that keeps whether it sends notifications, as the commands leave it. */
+  function engine(name: string) {
+    let on = 1
+    const made = fake(name, () => [[on]])
+    const command = made.command
+    made.command = async (line) => {
+      if (line.endsWith('] DISABLE_NOTIFICATIONS')) on = 0
+      if (line.endsWith('] ENABLE_NOTIFICATIONS')) on = 1
+      await command(line)
+    }
+    return made
+  }
+  const json = (body: unknown) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+  it('pauses every engine, says until when, and resumes', async () => {
+    const [a, b] = [engine('a'), engine('b')]
+    const store = new Store(':memory:')
+    const app = buildApp({ backends: [a, b], store, events: new Events([]), roles: new RolesConfig({ authorized_for_system_commands: ['ops'] }), limiter: new Limiter(), cookieSecure: false, devUser: 'ops' })
+    expect(await (await app.request('/api/v1/notifications/pause')).json()).toEqual({ paused: false, may: true })
+    const before = Math.floor(Date.now() / 1000)
+    const paused = (await (await app.request('/api/v1/notifications/pause', json({ hours: 1 }))).json()) as { paused: boolean; until: number }
+    expect(paused.paused).toBe(true)
+    expect(paused.until).toBeGreaterThanOrEqual(before + 3600)
+    expect(paused.until).toBeLessThanOrEqual(before + 3605)
+    expect(a.sent).toEqual([expect.stringMatching(/^\[\d+\] DISABLE_NOTIFICATIONS$/)])
+    expect(b.sent).toHaveLength(1)
+    expect(store.auditTail(5).filter((row) => row.action === 'command' && row.user === 'ops')).toHaveLength(2)
+    // Without a number it lasts until somebody resumes.
+    expect(await (await app.request('/api/v1/notifications/pause', json({}))).json()).toEqual({ paused: true, may: true })
+    expect(await (await app.request('/api/v1/notifications/resume', json({}))).json()).toEqual({ paused: false, may: true })
+    expect(b.sent.at(-1)).toMatch(/ENABLE_NOTIFICATIONS$/)
+    for (const hours of [0, -1, 169, '2']) {
+      expect((await app.request('/api/v1/notifications/pause', json({ hours }))).status, String(hours)).toBe(400)
+    }
+  })
+
+  it('is for who may command the engines as a whole', async () => {
+    const backend = engine('site')
+    const store = new Store(':memory:')
+    const roles = new RolesConfig({ authorized_for_all_host_commands: ['ops'], authorized_for_system_commands: ['ann'], authorized_for_read_only: ['ann'] })
+    for (const devUser of ['ops', 'ann']) {
+      const app = buildApp({ backends: [backend], store, events: new Events([]), roles, limiter: new Limiter(), cookieSecure: false, devUser })
+      expect(await (await app.request('/api/v1/notifications/pause')).json()).toEqual({ paused: false, may: false })
+      expect((await app.request('/api/v1/notifications/pause', json({ hours: 1 }))).status).toBe(403)
+      expect((await app.request('/api/v1/notifications/resume', json({}))).status).toBe(403)
+    }
+    expect(backend.sent).toEqual([])
+    expect(store.auditTail(5).some((row) => row.action === 'command refused')).toBe(true)
+  })
+
+  it('ends by itself when its time is up, and not before', async () => {
+    const backend = engine('site')
+    const store = new Store(':memory:')
+    let now = 1_800_000_000
+    const pause = new Pause(store, [backend], () => now)
+    await pause.pause('ops', 3600)
+    expect(await pause.state()).toEqual({ paused: true, until: now + 3600 })
+    now += 3599
+    await pause.tick()
+    expect((await pause.state()).paused).toBe(true)
+    now += 1
+    await pause.tick()
+    expect(await pause.state()).toEqual({ paused: false })
+    expect(backend.sent).toEqual([`[1800000000] DISABLE_NOTIFICATIONS`, `[1800003600] ENABLE_NOTIFICATIONS`])
+    // One that ends by hand is left alone; one switched off at the engine itself has no end to say.
+    await pause.pause('ops', undefined)
+    now += 999_999
+    await pause.tick()
+    expect(await pause.state()).toEqual({ paused: true })
+    // An engine out of reach is told once, not at every tick.
+    await pause.pause('ops', 60)
+    backend.command = async () => Promise.reject(new Error('gone'))
+    now += 60
+    await expect(pause.tick()).rejects.toThrow('site: gone')
+    await pause.tick()
   })
 })

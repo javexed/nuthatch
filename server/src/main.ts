@@ -27,6 +27,7 @@ import { PathMap } from './nagioscfg.ts'
 import { Events } from './events.ts'
 import { RolesConfig } from './policy.ts'
 import { Graphs } from './graphs.ts'
+import { Pause } from './pause.ts'
 import { Pusher } from './push.ts'
 import { RemoteSite } from './remote.ts'
 import { Store } from './store.ts'
@@ -469,6 +470,11 @@ function main(): void {
     })
   }
   server.on('error', (err) => fail(`cannot listen at ${listen}: ${err.message}`))
+  // A pause of every notification ends when its time is up.
+  const pause = new Pause(store, backends)
+  setInterval(() => {
+    pause.tick().catch((err: unknown) => console.error(`notifications: cannot resume: ${err instanceof Error ? err.message : String(err)}`))
+  }, 15000).unref()
   // New agents' tokens: in use once their agent has connected, taken back
   // when never used.
   setInterval(() => {

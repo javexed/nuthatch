@@ -42,6 +42,17 @@ or their name in the top bar), **Notify this device**. On an iPhone or
 iPad, nuthatch must first be added to the Home Screen and opened from
 there (iOS 16.4 or later). Browsers only allow this over HTTPS.
 
+## Pausing all of them
+
+On **This device**, who holds the role `system_commands` can pause every
+notification for an hour, for eight, or until they resume them. The
+engines are then told to send none (`DISABLE_NOTIFICATIONS`), so nothing
+is pushed, mailed or sent to a chat, to anybody, and are told to send
+again when the time is up; the top bar says "Notifications paused" for
+as long as it lasts. What would have been sent in the pause is not sent
+afterwards: a problem that is still there is told of when the engine
+next repeats it. A site's own engines are paused at the site.
+
 ## What leaves the machine
 
 A message goes from nuthatch to the push service of the browser's maker

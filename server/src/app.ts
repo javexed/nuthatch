@@ -31,6 +31,7 @@ import type { Events } from './events.ts'
 import type { Graphs, Series } from './graphs.ts'
 import type { Pusher } from './push.ts'
 import { anyWay, checkDelivery, checkReach, newTopic, sendChat, sendMail, sendNtfy, shown } from './delivery.ts'
+import { Pause } from './pause.ts'
 import { ROLES, Refused, type Roles, type RolesConfig, TABLES, access, checkHeaders, secretColumn } from './policy.ts'
 import { checkSubscription } from './webpush.ts'
 import { Forbidden, combine, combineStats, limits, rows, stats } from './query.ts'
@@ -1262,6 +1263,37 @@ export function buildApp(deps: Deps): Hono<Env> {
       devices: deps.store.pushOf(user).map((row) => ({ name: row.name, created: row.created, endpoint: row.endpoint })),
     })
   })
+
+  // Every notification held back for a while, by whoever may command the engines as a whole.
+  const pause = new Pause(deps.store, deps.backends)
+  const mayPause = async (user: string) => {
+    const { roles } = await who(user)
+    return roles.has('system_commands') && !roles.has('read_only')
+  }
+  app.get('/api/v1/notifications/pause', async (c) => c.json({ ...(await pause.state()), may: await mayPause(c.get('identity').user) }))
+
+  for (const what of ['pause', 'resume'] as const) {
+    app.post(`/api/v1/notifications/${what}`, async (c) => {
+      const { user, peer } = c.get('identity')
+      const sent = await body(c)
+      if (peer?.readOnly) return c.json({ error: `${peer.name} may only read here` }, 403)
+      if (!(await mayPause(user))) {
+        deps.store.audit(user, '', 'command refused', `notifications ${what}: needs the role system_commands`)
+        return c.json({ error: 'pausing notifications needs the role system_commands' }, 403)
+      }
+      const hours = sent.hours
+      if (what === 'pause' && hours !== undefined && !(typeof hours === 'number' && hours > 0 && hours <= 168)) {
+        throw new Refused('a pause lasts some hours, a week at most, or until resumed')
+      }
+      try {
+        if (what === 'pause') await pause.pause(user, typeof hours === 'number' ? Math.round(hours * 3600) : undefined)
+        else await pause.resume(user)
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : String(err) }, 502)
+      }
+      return c.json({ ...(await pause.state()), may: true })
+    })
+  }
 
   app.post('/api/v1/notifications', async (c) => {
     const { user } = c.get('identity')

@@ -515,6 +515,15 @@ export interface PushState {
   devices: { name: string; created: number; endpoint: string }[]
 }
 
+/** Every notification held back for a while (the engines send none). */
+export interface PauseState {
+  paused: boolean
+  /** When it ends, in seconds since 1970; without it, when somebody resumes. */
+  until?: number
+  /** Whether this user may pause and resume (the role system_commands). */
+  may: boolean
+}
+
 /** A number of a check's performance data over time. */
 export interface GraphSeries {
   label: string

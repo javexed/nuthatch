@@ -6,6 +6,7 @@ import BottomBar from './components/BottomBar.vue'
 import ConnectionDot from './components/ConnectionDot.vue'
 import { pulled } from './lib/gestures'
 import { install, installable } from './lib/install'
+import { pause, refreshPause } from './lib/pause'
 import { updateReady, watchForUpdates } from './lib/update'
 import { useAssistant } from './stores/assistant'
 import { useLive } from './stores/live'
@@ -25,6 +26,9 @@ watch(
 
 // A newer build reloads the page when it comes back from the background,
 // unless something may be half typed: the config page, or a dialog open.
+// Whether every notification is held back, for the note in the bar: asked when somebody is logged in, and now and then.
+watch(() => session.session?.user, (user) => user && void refreshPause(), { immediate: true })
+onMounted(() => window.setInterval(() => session.session && !document.hidden && void refreshPause(), 60_000))
 onMounted(() => watchForUpdates(() => route.name !== 'config' && document.querySelector('dialog[open]') === null))
 
 function reload() {
@@ -101,6 +105,7 @@ const logo = `${import.meta.env.BASE_URL}logo.svg`
       <RouterLink v-if="session.session.config_backends.length > 0" :to="{ name: 'config' }">Config</RouterLink>
     </nav>
     <ConnectionDot />
+    <RouterLink v-if="pause?.paused" :to="{ name: 'device' }" class="paused-note">Notifications paused</RouterLink>
     <button v-if="installable" type="button" class="quiet" @click="install">Install</button>
     <RouterLink :to="{ name: 'device' }" class="who" title="This device: notifications, tokens">{{ session.session.user }}</RouterLink>
     <button v-if="!session.session.by_proxy && !session.session.by_tailnet" type="button" class="plain logout" @click="logout">Log out</button>

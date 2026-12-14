@@ -7,6 +7,7 @@ import { ApiError } from '@nuthatch/api'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ago } from '../lib/format'
 import { byHand, install, installable } from '../lib/install'
+import { pause, refreshPause, until } from '../lib/pause'
 import { THEMES, savedTheme, setTheme } from '../lib/theme'
 import { api, useSession } from '../stores/session'
 import TokensCard from '../components/TokensCard.vue'
@@ -17,6 +18,22 @@ const mine = ref<string | null>(null)
 const busy = ref(false)
 const notice = ref('')
 const error = ref('')
+
+// Every notification, for everybody, held back for a while.
+const pausing = ref(false)
+const pauseError = ref('')
+async function setPause(what?: number | 'resume') {
+  pausing.value = true
+  pauseError.value = ''
+  try {
+    pause.value = what === 'resume' ? await api.resumeNotifications() : await api.pauseNotifications(what)
+  } catch (err) {
+    pauseError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    pausing.value = false
+  }
+}
+onMounted(refreshPause)
 
 // On an iPhone or iPad the app is added from Safari's Share menu.
 const hand = byHand(navigator.userAgent, navigator.maxTouchPoints, window.matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true)
@@ -128,6 +145,20 @@ watch(theme, setTheme)
         <p v-if="state.devices.length > 0"><button type="button" class="quiet" :disabled="busy" @click="test">Send a test</button></p>
       </template>
     </template>
+  </section>
+  <section v-if="pause && (pause.paused || pause.may)" class="card device" aria-label="All notifications">
+    <h2>All notifications</h2>
+    <p v-if="pauseError" class="error" role="alert">{{ pauseError }}</p>
+    <p v-if="pause.paused" class="paused">
+      <strong>{{ pause.until ? `Paused until ${until(pause.until)}` : 'Paused' }}</strong>
+      <button v-if="pause.may" type="button" :disabled="pausing" @click="setPause('resume')">Resume</button>
+    </p>
+    <p v-else class="pauses">
+      Pause for
+      <button type="button" class="quiet" :disabled="pausing" @click="setPause(1)">1 hour</button>
+      <button type="button" class="quiet" :disabled="pausing" @click="setPause(8)">8 hours</button>
+      <button type="button" class="quiet" :disabled="pausing" @click="setPause()">Until resumed</button>
+    </p>
   </section>
   <section v-if="installable || hand" class="card device" aria-label="App">
     <h2>App</h2>

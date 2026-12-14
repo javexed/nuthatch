@@ -4,7 +4,7 @@
 // CSRF value with every request that changes something. Given a token
 // (the phone app), it sends that instead and needs neither.
 
-import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, ModelTest, PullEvent } from './types.ts'
+import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PauseState, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, ModelTest, PullEvent } from './types.ts'
 
 /** How long the stream of events may say nothing before it is opened anew. */
 export const EVENTS_SILENCE = 40_000
@@ -296,6 +296,19 @@ export class Client {
 
   notifications(): Promise<PushState> {
     return this.call('GET', '/api/v1/notifications')
+  }
+
+  pause(): Promise<PauseState> {
+    return this.call('GET', '/api/v1/notifications/pause')
+  }
+
+  /** Holds every notification back for so many hours; without a number, until resumed. */
+  pauseNotifications(hours?: number): Promise<PauseState> {
+    return this.call('POST', '/api/v1/notifications/pause', hours === undefined ? {} : { hours })
+  }
+
+  resumeNotifications(): Promise<PauseState> {
+    return this.call('POST', '/api/v1/notifications/resume', {})
   }
 
   /** Subscribes a browser, as its PushSubscription's toJSON() gives it. */
