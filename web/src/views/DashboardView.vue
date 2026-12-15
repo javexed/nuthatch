@@ -561,6 +561,19 @@ async function readDrawing(event: Event) {
   w.name = file.name.slice(0, 200)
   input.value = ''
 }
+/** The panel's drawing as a file, to change in draw.io. */
+function downloadDrawing() {
+  const w = panel.value
+  if (!w || w.type !== 'diagram' || !w.drawing) return
+  const name = w.name || 'drawing.drawio'
+  const kind = /\.svg$/i.test(name) ? 'image/svg+xml' : 'application/xml'
+  const url = URL.createObjectURL(new Blob([w.drawing], { type: kind }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 /** Follows the subject, or (no more) shows what it names: what is chosen now. */
 function setFollows(n: number, follow: boolean) {
   const w = body.value?.widgets[n]
@@ -819,16 +832,33 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
         </fieldset>
         <label v-else-if="panel.type === 'note'">Text <textarea v-model="panel.text" name="panel-text" rows="6" maxlength="4000"></textarea></label>
         <template v-else-if="panel.type === 'diagram'">
+          <p v-if="panel.drawing" class="drawing-now">
+            Drawing: {{ panel.name || 'drawing.drawio' }}
+            <button type="button" class="plain" @click="downloadDrawing">Download</button>
+          </p>
           <label>
-            Drawing
+            {{ panel.drawing ? 'Replace with' : 'Drawing' }}
             <input type="file" name="panel-drawing" accept=".drawio,.svg,.xml,image/svg+xml" @change="readDrawing" />
           </label>
-          <p class="none">
-            {{ panel.name ? `Now: ${panel.name}. ` : '' }}A .drawio file, or an SVG from draw.io (File, Export as, SVG, with "Include a copy of my
-            diagram"). A shape shows a host when a line of its label is the host's name; or give it the property
-            <code>nuthatch</code> (Edit Data): <code>host</code>, <code>host/service</code> or <code>host/service:number</code>, several
-            separated by <code>;</code>.
-          </p>
+          <details class="none drawing-help">
+            <summary>How to make or change a drawing</summary>
+            <ol>
+              <li><strong>Download</strong> the drawing (or start a new one), and open it in draw.io: the app, or app.diagrams.net in a browser (Open Existing Diagram).</li>
+              <li>Change it, and save it (File, Save). A .drawio file is what to keep; draw.io's icons show only in an SVG: File, Export as, SVG, with <em>Include a copy of my diagram</em> ticked.</li>
+              <li>Choose that file here (<strong>Replace with</strong>).</li>
+            </ol>
+            <p>
+              Which host a shape shows: a box whose label has a host's name on a line of its own (<code>web1</code>) shows that host. For
+              anything else, select the shape in draw.io, Edit, Edit Data (Ctrl+M), add a property named <code>nuthatch</code>, and give it
+              what to show:
+            </p>
+            <ul>
+              <li><code>web1</code>: the host's state</li>
+              <li><code>web1/http</code>: the state of its service <em>http</em></li>
+              <li><code>db1/postgres:time</code>: the number <em>time</em> of that service, written on the shape</li>
+            </ul>
+            <p>Several, separated by <code>;</code> (the first gives the colour). Lines take a property too.</p>
+          </details>
           <p v-if="drawingError" class="error">{{ drawingError }}</p>
         </template>
       </aside>

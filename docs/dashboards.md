@@ -97,7 +97,10 @@ state: an outline of the state's colour, a wash of it when not OK, a
 mark on a host's corner with how many of its services are not OK, and
 numbers written on the shape. A line can take a state too. A click on a
 shape opens the host's or service's page; hovering says its state and
-output. The gear's **Drawing** takes the file:
+output. The gear shows the drawing it has, with **Download**: to change
+it, download it, open it in draw.io (the app, or app.diagrams.net),
+change and save it, and choose the file again (**Replace with**); *How to
+make or change a drawing* there says the same, step by step. It takes:
 
 - **a .drawio file**, drawn by nuthatch: boxes, rounded boxes, ellipses,
   rhombuses, containers (swimlanes), text and lines with their arrows,

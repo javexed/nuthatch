@@ -734,3 +734,7 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 .bar .paused-note { padding: 0.15rem 0.6rem; border-radius: 1rem; background: var(--warning); color: var(--card); font-size: 0.85rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .device .paused { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
 .device .pauses { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.drawing-now { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.drawing-help summary { cursor: pointer; color: var(--accent); }
+.drawing-help ol, .drawing-help ul { padding-left: 1.2rem; margin: 0.4rem 0; }
+.drawing-help li { margin: 0.25rem 0; }
