@@ -810,8 +810,9 @@ describe('dashboards', () => {
     expect((await call('bob', 'PUT', `/api/v1/dashboards/${made.id}`, { ...draft, title: 'Wall 2' })).status).toBe(200)
     expect(store.auditTail(10).map((row) => row.action)).toEqual(expect.arrayContaining(['dashboard made', 'dashboard changed']))
     expect(store.auditTail(10).some((row) => row.detail.includes('(of ann)'))).toBe(true)
-    // A body over 1 MB is not read.
-    expect((await call('ann', 'POST', '/api/v1/dashboards', JSON.stringify({ ...draft, title: 'x'.repeat(1_100_000) }))).status).toBe(413)
+    // A dashboard may carry a drawing as draw.io wrote it: a body over 4 MB is not read; a long title is refused.
+    expect((await call('ann', 'POST', '/api/v1/dashboards', JSON.stringify({ ...draft, title: 'x'.repeat(4_200_000) }))).status).toBe(413)
+    expect((await call('ann', 'POST', '/api/v1/dashboards', JSON.stringify({ ...draft, title: 'x'.repeat(1_100_000) }))).status).toBe(400)
   })
 })
 

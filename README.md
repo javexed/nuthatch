@@ -96,7 +96,8 @@ nothing: `--yes` and options (`--help`).
 - **Each to their own:** people see and may act on what their contact
   sees, as in Thruk, with roles for more
   ([docs/permissions.md](docs/permissions.md)); dashboards of one's own
-  or shared ([docs/dashboards.md](docs/dashboards.md)).
+  or shared, with diagrams drawn in draw.io in the states of what they
+  show ([docs/dashboards.md](docs/dashboards.md)).
 - **Several sites** in one interface, each through the nuthatch at its
   site; experimental ([docs/sites.md](docs/sites.md)).
 - **To an AI client:** read-only tools over MCP for Claude Code and the

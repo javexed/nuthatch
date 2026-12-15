@@ -68,6 +68,7 @@ const KINDS: { key: string; label: string; make: () => PanelSettings; size?: [nu
   { key: 'alerts', label: 'Alerts', make: () => ({ type: 'log', lines: 'alerts' }) },
   { key: 'uptime', label: 'Uptime', make: () => ({ type: 'availability' }) },
   { key: 'note', label: 'Note', make: () => ({ type: 'note', text: '' }) },
+  { key: 'diagram', label: 'Diagram', make: () => ({ type: 'diagram', drawing: '' }) },
 ]
 const kindOf = (key: string) => KINDS.find((k) => k.key === key)
 const sizeOf = (key: string): [number, number] => {
@@ -369,7 +370,7 @@ function add(settings: PanelSettings, at?: Layout, size?: [number, number]) {
   const fresh = !follows && !('of' in settings) && !('hostgroup' in settings) && !('servicegroup' in settings)
   const noNumbers = settings.type === 'metric' && (follows ? (settings.numbers ?? []).length === 0 : settings.series.length === 0)
   picking.value = noNumbers || ((settings.type === 'status' || settings.type === 'availability') && fresh) ? n : null
-  selected.value = settings.type === 'note' && !settings.text ? n : null
+  selected.value = (settings.type === 'note' && !settings.text) || (settings.type === 'diagram' && !settings.drawing) ? n : null
   // Where it went, when that is below what shows.
   void nextTick(() => grid.value?.querySelectorAll('.panel')[order.value.findIndex((o) => o.n === n)]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
 }
@@ -378,7 +379,7 @@ function addKind(key: string, at?: Layout) {
   const kind = kindOf(key)
   if (!kind) return
   const settings = kind.make()
-  if (subjects.value.length > 0 && settings.type !== 'note') Object.assign(settings, { follows: true }, settings.type === 'metric' ? { numbers: [] } : {})
+  if (subjects.value.length > 0 && settings.type !== 'note' && settings.type !== 'diagram') Object.assign(settings, { follows: true }, settings.type === 'metric' ? { numbers: [] } : {})
   add(settings, at, sizeOf(key))
 }
 function duplicate(n: number) {
@@ -536,11 +537,34 @@ const serviceGroupList = useList(
   () => (panel.value?.type === 'problems' ? serviceGroups().catch(() => []) : null),
 )
 /** Panels that can follow the subject. */
-const followable = (w: Widget) => w.type !== 'note'
+const followable = (w: Widget) => w.type !== 'note' && w.type !== 'diagram'
+
+/** A drawing for the diagram being set: read from the file chosen, kept with the dashboard. */
+const drawingError = ref('')
+async function readDrawing(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const w = panel.value
+  drawingError.value = ''
+  if (!file || !w || w.type !== 'diagram') return
+  if (file.size > 4 * 1024 * 1024) {
+    drawingError.value = 'That file is larger than 4 MB.'
+    return
+  }
+  const text = await file.text()
+  if (!/<(mxfile|mxGraphModel|svg)[\s>]/.test(text.slice(0, 8192))) {
+    drawingError.value = 'That is not a draw.io drawing or an SVG.'
+    return
+  }
+  mark()
+  w.drawing = text
+  w.name = file.name.slice(0, 200)
+  input.value = ''
+}
 /** Follows the subject, or (no more) shows what it names: what is chosen now. */
 function setFollows(n: number, follow: boolean) {
   const w = body.value?.widgets[n]
-  if (!w || w.type === 'note') return
+  if (!w || !followable(w)) return
   mark()
   const f = focus.value && focus.value !== 'waiting' ? focus.value : null
   if (follow) {
@@ -697,6 +721,8 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
           :widget="w"
           :when="when"
           :focus="focus"
+          :dashboard="Number(props.id)"
+          :index="n"
           :style="cell(w.layout)"
           :class="['panel', { chosen: selected === n, picking: picking === n, 'pick-left': w.layout.x + w.layout.w > 8 }]"
           @zoom="setSpan"
@@ -792,6 +818,19 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
           <label><input v-model="panel.lines" type="radio" value="notifications" /> notifications</label>
         </fieldset>
         <label v-else-if="panel.type === 'note'">Text <textarea v-model="panel.text" name="panel-text" rows="6" maxlength="4000"></textarea></label>
+        <template v-else-if="panel.type === 'diagram'">
+          <label>
+            Drawing
+            <input type="file" name="panel-drawing" accept=".drawio,.svg,.xml,image/svg+xml" @change="readDrawing" />
+          </label>
+          <p class="none">
+            {{ panel.name ? `Now: ${panel.name}. ` : '' }}A .drawio file, or an SVG from draw.io (File, Export as, SVG, with "Include a copy of my
+            diagram"). A shape shows a host when a line of its label is the host's name; or give it the property
+            <code>nuthatch</code> (Edit Data): <code>host</code>, <code>host/service</code> or <code>host/service:number</code>, several
+            separated by <code>;</code>.
+          </p>
+          <p v-if="drawingError" class="error">{{ drawingError }}</p>
+        </template>
       </aside>
     </div>
     <p v-if="body.widgets.length === 0 && !arranging" class="none">Empty</p>
