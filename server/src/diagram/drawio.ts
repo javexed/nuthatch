@@ -171,20 +171,34 @@ export function readModel(model: XmlElement): Model {
   return { cells, byId, ...(background && background !== 'none' ? { background } : {}) }
 }
 
-/** A label without its HTML: lines of text. */
+const ENTITIES: Record<string, string> = { nbsp: ' ', lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' }
+
+/**
+ * Text with its tags taken out, in one pass: whatever is between < and >,
+ * nested too, goes; a < that is never closed stays, with what follows it.
+ */
+function withoutTags(html: string): string {
+  let out = ''
+  let depth = 0
+  let open = 0
+  for (let i = 0; i < html.length; i++) {
+    const ch = html[i]!
+    if (ch === '<') {
+      if (depth === 0) open = i
+      depth++
+    } else if (ch === '>' && depth > 0) depth--
+    else if (depth === 0) out += ch
+  }
+  return depth > 0 ? out + html.slice(open) : out
+}
+
+/** A label without its HTML: lines of text (never markup: what is written out is escaped). */
 export function labelLines(cell: Cell): string[] {
   let text = cell.value
   if (cell.style.html === '1') {
-    text = text
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/(div|p|li|h\d)>/gi, '\n')
-      .replace(/<[^<>]*>/g, '')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&')
+    text = withoutTags(text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(div|p|li|h\d)>/gi, '\n'))
+      // Entities in one pass, so that &amp;lt; is "&lt;", not "<".
+      .replace(/&(nbsp|lt|gt|quot|#39|amp);/g, (_, e: string) => ENTITIES[e]!)
   }
   return text
     .split('\n')

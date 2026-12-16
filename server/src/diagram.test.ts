@@ -4,7 +4,7 @@ import { buildApp } from './app.ts'
 import { Limiter } from './auth.ts'
 import type { Backend } from './backend.ts'
 import { keptDrawing } from './dashboards.ts'
-import { graphModel, labelLines, readModel } from './diagram/drawio.ts'
+import { type Cell, graphModel, labelLines, readModel } from './diagram/drawio.ts'
 import { applyStates, bindingsOf, formatOf, parseBinding, prepare, statesFrom } from './diagram/live.ts'
 import { renderModel, route } from './diagram/render.ts'
 import { cleanCss, cleanSvg } from './diagram/svg.ts'
@@ -87,6 +87,14 @@ describe('a draw.io drawing', () => {
     // A page that inflates beyond the limit is refused, not read.
     const bomb = deflateRawSync(Buffer.alloc(20 * 1024 * 1024, 0x41)).toString('base64')
     expect(() => graphModel(parseXml(`<mxfile><diagram id="p">${bomb}</diagram></mxfile>`))).toThrow(XmlError)
+  })
+
+  it('takes the tags out of a label in one pass, nested ones too', () => {
+    const lines = (value: string) => labelLines({ value, style: { html: '1' } } as unknown as Cell)
+    expect(lines('<b>web1</b><br>a &amp;lt; b')).toEqual(['web1', 'a &lt; b'])
+    expect(lines('<scr<script>ipt>x</scr</script>ipt>')).toEqual(['x'])
+    expect(lines('<div>a &lt; b</div><div>c<d</div>')).toEqual(['a < b', 'c<d'])
+    expect(lines('1 &gt; 0 > -1')).toEqual(['1 > 0 > -1'])
   })
 
   it('is drawn from numbers and text: a label is text, a colour only a colour', () => {
