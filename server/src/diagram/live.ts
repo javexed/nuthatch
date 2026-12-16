@@ -190,7 +190,7 @@ function numberText(b: Binding, states: States): string | null {
   if (p.unit === '%') return `${v}%`
   if (p.unit) return `${v} ${p.unit}`
   // A count without a unit says what it counts: "3 clients", "1 client", not "3".
-  return `${v} ${v === 1 && /[^s]s$/.test(b.label) ? b.label.slice(0, -1) : b.label}`
+  return `${v} ${v === 1 && /[a-rt-z]s$/i.test(b.label) ? b.label.slice(0, -1) : b.label}`
 }
 
 interface Bounds {

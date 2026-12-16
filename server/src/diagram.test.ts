@@ -202,6 +202,13 @@ describe('the states on a drawing', () => {
     expect(out).toContain('>80.8%</text>')
     expect(out).toContain('>1 client</text>')
     expect(out).toContain('>3 connections</text>')
+    // Only a word is made singular: "1 commits/s" stays, as would "1 class".
+    const one = prepare(FILE.replace('nuthatch="db1; db1/pg:connections"', 'nuthatch="db1; db1/pg:commits/s; db1/pg:class"'))
+    applyStates(one, bindingsOf(one.model, []), statesFrom([{ name: 'db1', backend: 'site', state: 0 }], [
+      { host_name: 'db1', description: 'pg', backend: 'site', state: 0, perf_data: 'commits/s=1 class=1' },
+    ]))
+    expect(serialize(one.svg)).toContain('>1 commits/s</text>')
+    expect(serialize(one.svg)).toContain('>1 class</text>')
     // Along the bottom while they fit, in the order given; another row above when not. The shape
     // is 120 wide at x 340: "1 client" and "80.8%" share a row, "3 connections" has its own.
     const pills = [...out.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="16"/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]) }))
