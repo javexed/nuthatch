@@ -832,10 +832,13 @@ const numberText = (x: { service?: string; label: string }) => [x.service, label
         </fieldset>
         <label v-else-if="panel.type === 'note'">Text <textarea v-model="panel.text" name="panel-text" rows="6" maxlength="4000"></textarea></label>
         <template v-else-if="panel.type === 'diagram'">
-          <p v-if="panel.drawing" class="drawing-now">
-            Drawing: {{ panel.name || 'drawing.drawio' }}
-            <button type="button" class="plain" @click="downloadDrawing">Download</button>
-          </p>
+          <div v-if="panel.drawing" class="drawing-now">
+            <span class="drawing-label">Drawing</span>
+            <p>
+              <span class="drawing-name">{{ panel.name || 'drawing.drawio' }}</span>
+              <button type="button" class="plain" @click="downloadDrawing">Download</button>
+            </p>
+          </div>
           <label>
             {{ panel.drawing ? 'Replace with' : 'Drawing' }}
             <input type="file" name="panel-drawing" accept=".drawio,.svg,.xml,image/svg+xml" @change="readDrawing" />

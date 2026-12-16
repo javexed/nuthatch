@@ -180,8 +180,8 @@ describe('the states on a drawing', () => {
       expect(out).toMatch(/data-cell-id="a"[^>]*>.*?nh-state nh-ok/s)
       expect(out).toContain('data-nh-href="/host/site/web1"')
       expect(out).toMatch(/<circle[^>]*fill="var\(--critical, #c0392b\)"[^>]*\/><text[^>]*>2<\/text>/)
-      // db1's number.
-      expect(out).toContain('>42</text>')
+      // db1's number, which has no unit: it says what it counts.
+      expect(out).toContain('>42 connections</text>')
       // The line takes the warning colour, and leads to the service.
       expect(out).toMatch(/data-cell-id="e"[^>]*>.*?stroke="var\(--warning, #9a6a12\)"/s)
       expect(out).toContain('data-nh-href="/service/site/db1/replication"')
@@ -297,7 +297,7 @@ describe('GET /api/v1/diagram', () => {
     expect(answer.worst).toBe(2)
     expect(answer.missing).toEqual(['db1 / replication: not found'])
     expect(answer.svg).toContain('data-nh-href="/host/site/web1"')
-    expect(answer.svg).toContain('>7</text>')
+    expect(answer.svg).toContain('>7 connections</text>')
     // The engine was asked as ann, about the hosts drawn.
     expect(asked.some((a) => a.startsWith('GET hosts') && a.includes('Filter: name = web1') && a.includes('Filter: name = db1') && a.includes('Or: 2'))).toBe(true)
 

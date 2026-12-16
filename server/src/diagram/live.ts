@@ -187,7 +187,8 @@ function numberText(b: Binding, states: States): string | null {
   const p = s.perf.find((x) => x.label === b.label)
   if (!p) return '–'
   const v = Math.abs(p.value) >= 100 ? Math.round(p.value) : Math.round(p.value * 100) / 100
-  return `${v}${p.unit === '%' ? '%' : p.unit ? ` ${p.unit}` : ''}`
+  // A count without a unit says what it counts: "3 clients", not "3".
+  return `${v}${p.unit === '%' ? '%' : p.unit ? ` ${p.unit}` : ` ${b.label}`}`
 }
 
 interface Bounds {

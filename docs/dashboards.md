@@ -121,7 +121,7 @@ What a shape shows:
   |---|---|
   | `web1` | the host's state |
   | `web1/http` | the service's state |
-  | `db1/postgres:time` | the number `time` of the service, written on the shape |
+  | `db1/postgres:time` | the number `time` of the service, written on the shape (with its unit, or else its name: `3 connections`) |
 
   The first host or service gives the colour. A line only shows what its
   property says.
