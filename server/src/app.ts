@@ -34,6 +34,8 @@ import { anyWay, checkDelivery, checkReach, newTopic, sendChat, sendMail, sendNt
 import { Pause } from './pause.ts'
 import { ROLES, Refused, type Roles, type RolesConfig, TABLES, access, checkHeaders, secretColumn } from './policy.ts'
 import { checkSubscription } from './webpush.ts'
+import { type Prepared, applyStates, bindingsOf, prepare, statesFrom, wanted } from './diagram/live.ts'
+import { serialize } from './diagram/xml.ts'
 import { Forbidden, combine, combineStats, limits, rows, stats } from './query.ts'
 import { RemoteError, type RemoteSite } from './remote.ts'
 import { type Store, now } from './store.ts'
@@ -173,7 +175,7 @@ function withoutSecrets(sent: Record<string, unknown>): void {
 }
 
 /** What a read-only token may ask for: the engines' state, never a change, a secret or the config. */
-const READ_ONLY_ROUTES = new Set(['GET /api/v1/session', 'POST /api/v1/query', 'POST /api/v1/stats', 'GET /api/v1/graph', 'POST /api/v1/mcp', 'GET /api/v1/mcp', 'DELETE /api/v1/mcp'])
+const READ_ONLY_ROUTES = new Set(['GET /api/v1/session', 'POST /api/v1/query', 'POST /api/v1/stats', 'GET /api/v1/graph', 'GET /api/v1/diagram', 'POST /api/v1/mcp', 'GET /api/v1/mcp', 'DELETE /api/v1/mcp'])
 
 /** What nuthatch knows of a user, from the config and the backends. */
 interface Who {
@@ -271,8 +273,11 @@ export function buildApp(deps: Deps): Hono<Env> {
     return c.json({ error: 'nuthatch failed on this request; see its log' }, 500)
   })
 
-  // No request needs more; a larger one is not read at all.
-  app.use('/api/*', bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: 'the body is larger than 1 MB' }, 413) }))
+  // No request needs more; a larger one is not read at all. A dashboard
+  // carries its diagrams' drawings, which may come in as draw.io wrote them.
+  const small = bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: 'the body is larger than 1 MB' }, 413) })
+  const dashboard = bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: 'a dashboard is at most 4 MB as sent' }, 413) })
+  app.use('/api/*', (c, next) => (c.req.path === '/api/v1/dashboards' || c.req.path.startsWith('/api/v1/dashboards/') ? dashboard(c, next) : small(c, next)))
   // A machine asking to join says its name and system: a few words.
   app.use('/agent/join/*', bodyLimit({ maxSize: 4096, onError: (c) => c.text('too long\n', 413) }))
 
@@ -911,6 +916,67 @@ export function buildApp(deps: Deps): Hono<Env> {
     deps.store.audit(user, '', 'dashboard changed', `${id} ${draft.title}${was.owner !== user ? ` (of ${was.owner})` : ''}`.slice(0, 200))
     const row = deps.store.dashboard(user, id)
     return row ? c.json(fromRow(row)) : c.json({ error: 'not kept' }, 500)
+  })
+
+  // A diagram's picture is made once for each version of its dashboard (reading and drawing
+  // it is the costly part), and each request colours a copy.
+  const pictures = new Map<string, Prepared>()
+  const preparedDiagram = (board: number, at: number, updated: number, drawing: string): Prepared => {
+    const key = `${board}/${at}/${updated}`
+    let p = pictures.get(key)
+    if (!p) {
+      p = prepare(drawing, `nhd${board}-${at}-`)
+      pictures.set(key, p)
+      while (pictures.size > 32) pictures.delete(pictures.keys().next().value!)
+    } else {
+      pictures.delete(key)
+      pictures.set(key, p)
+    }
+    return { ...p, svg: structuredClone(p.svg) }
+  }
+
+  // A diagram panel drawn with the states, as the one asking may see them.
+  // ?dashboard=<id> or ?title=<a dashboard's title>, &panel=<its place among
+  // the panels; the first diagram if not given>. ?format=svg: the SVG on its
+  // own, and with &base=<nuthatch's address> each shape a link to its page.
+  app.get('/api/v1/diagram', async (c) => {
+    const { user, readOnly, token } = c.get('identity')
+    const id = Number(c.req.query('dashboard'))
+    const title = c.req.query('title')
+    const row = Number.isInteger(id) && id > 0 ? deps.store.dashboard(user, id) : title ? deps.store.dashboards(user).find((d) => d.title === title) : undefined
+    if (!row) return c.json({ error: 'no such dashboard' }, 404)
+    const board = fromRow(row)
+    const asked = c.req.query('panel')
+    const at = asked === undefined ? board.widgets.findIndex((w) => w.type === 'diagram') : Number(asked)
+    const panel = Number.isInteger(at) ? board.widgets[at] : undefined
+    if (!panel || panel.type !== 'diagram') return c.json({ error: 'no such diagram' }, 404)
+    if (!panel.drawing) return c.json({ error: 'the diagram has no drawing yet' }, 404)
+    const base = c.req.query('base')
+    if (base !== undefined && !/^https?:\/\/[\w.:[\]-]{1,200}(\/[\w./~-]{0,200})?$/.test(base)) throw new Refused('base is a web address')
+    // For another page that shows the diagram, asking with a token; a browser's session may not
+    // have its shapes link elsewhere (a link to anywhere, on nuthatch's own address).
+    if (base !== undefined && !token) throw new Refused('base is for an API token')
+    const prepared = preparedDiagram(board.id, at, board.updated, panel.drawing)
+    const known = await queryAs(user, { table: 'hosts', columns: ['name'], limit: 5000 }, readOnly)
+    const bindings = bindingsOf(prepared.model, known.rows.map((r) => String(r.name ?? '')))
+    const hosts = wanted(bindings).hosts.map((h) => h.replace(/[\r\n]/g, ' ')).slice(0, 500)
+    const or = (column: string) => [...hosts.map((h) => `Filter: ${column} = ${h}`), ...(hosts.length > 1 ? [`Or: ${hosts.length}`] : [])]
+    const [hostRows, serviceRows] = hosts.length === 0 ? [{ rows: [] }, { rows: [] }] : await Promise.all([
+      queryAs(user, { table: 'hosts', columns: ['name', 'state', 'has_been_checked', 'plugin_output', 'acknowledged', 'scheduled_downtime_depth'], headers: or('name'), limit: 5000 }, readOnly),
+      queryAs(user, { table: 'services', columns: ['host_name', 'description', 'state', 'has_been_checked', 'plugin_output', 'perf_data', 'acknowledged', 'scheduled_downtime_depth'], headers: or('host_name'), limit: 20000 }, readOnly),
+    ])
+    const summary = applyStates(prepared, bindings, statesFrom(hostRows.rows, serviceRows.rows), base !== undefined ? { base: base.replace(/\/$/, '') } : {})
+    const svg = serialize(prepared.svg)
+    if (c.req.query('format') === 'svg') {
+      return c.body(svg, 200, {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        // On its own, the SVG may run nothing and load nothing.
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      })
+    }
+    return c.json({ svg, ...summary })
   })
 
   app.delete('/api/v1/dashboards/:id', (c) => {

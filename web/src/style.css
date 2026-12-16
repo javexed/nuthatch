@@ -549,7 +549,9 @@ a.button.quiet { background: none; color: var(--accent); }
 .tools { margin-left: auto; display: flex; gap: 0.1rem; }
 .corner { position: absolute; right: 2px; bottom: 2px; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none;
   background: linear-gradient(135deg, transparent 50%, var(--muted) 50%); border-radius: 0 0 0.4rem 0; }
-.dash-settings { width: 18rem; display: grid; gap: 0.6rem; position: sticky; top: 4rem; }
+.dash-settings { width: 18rem; display: grid; gap: 0.6rem; position: sticky; top: 4rem; grid-template-columns: minmax(0, 1fr); }
+.dash-settings label { grid-template-columns: minmax(0, 1fr); }
+.dash-settings input[type='file'] { min-width: 0; width: 100%; box-sizing: border-box; }
 .dash-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
 .dash-edit .title { font-size: 1.2rem; font-weight: 600; min-width: 12rem; }
 .dash-edit .grow { flex: 1; }
@@ -734,3 +736,11 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 .bar .paused-note { padding: 0.15rem 0.6rem; border-radius: 1rem; background: var(--warning); color: var(--card); font-size: 0.85rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .device .paused { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
 .device .pauses { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.drawing-now { display: grid; gap: 0.3rem; }
+.drawing-now .drawing-label { color: var(--muted); font-size: 0.9rem; }
+.drawing-now p { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin: 0; }
+.drawing-now .drawing-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.drawing-now button { flex: none; white-space: nowrap; }
+.drawing-help summary { cursor: pointer; color: var(--accent); }
+.drawing-help ol, .drawing-help ul { padding-left: 1.2rem; margin: 0.4rem 0; }
+.drawing-help li { margin: 0.25rem 0; }

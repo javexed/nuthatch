@@ -484,6 +484,8 @@ export type PanelSettings =
   | ({ type: 'availability'; title?: string } & Scope & Follows)
   /** Text, with its web addresses as links. */
   | { type: 'note'; title?: string; text: string }
+  /** A draw.io drawing whose shapes take the states of the hosts and services they name. */
+  | { type: 'diagram'; title?: string; drawing: string; name?: string }
 
 export type Widget = PanelSettings & { layout: Layout }
 
@@ -501,6 +503,18 @@ export interface Dashboard extends DashboardBody {
   id: number
   owner: string
   updated: number
+}
+
+/** A diagram panel's drawing with the states, as the server draws it for the one asking. */
+export interface DiagramAnswer {
+  /** SVG, made safe on the server; a shape that shows something has data-nh-href, its page. */
+  svg: string
+  /** The worst state shown: 0 OK, 1 warning, 2 critical, 3 unknown. */
+  worst: number
+  /** How many shapes and lines show something. */
+  bound: number
+  /** What the drawing names and nuthatch does not have. */
+  missing: string[]
 }
 
 /** A dashboard to make or to change. */

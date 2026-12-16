@@ -4,7 +4,7 @@
 // CSRF value with every request that changes something. Given a token
 // (the phone app), it sends that instead and needs neither.
 
-import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PauseState, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, ModelTest, PullEvent } from './types.ts'
+import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, DiagramAnswer, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PauseState, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, ModelTest, PullEvent } from './types.ts'
 
 /** How long the stream of events may say nothing before it is opened anew. */
 export const EVENTS_SILENCE = 40_000
@@ -268,6 +268,11 @@ export class Client {
   /** The user's own dashboards, and those shared with everyone. */
   dashboards(): Promise<Dashboard[]> {
     return this.call('GET', '/api/v1/dashboards')
+  }
+
+  /** A diagram panel of a dashboard, drawn with the states as this user may see them. */
+  diagram(dashboard: number, panel: number): Promise<DiagramAnswer> {
+    return this.call('GET', `/api/v1/diagram?dashboard=${dashboard}&panel=${panel}`)
   }
 
   /** A dashboard; `seen`: it counts as the one opened last (not on a wall). */

@@ -13,13 +13,15 @@ import { type Focus, scopeOf, subjectName } from '../lib/subjects'
 import { useLoader } from '../stores/live'
 import EventLog from './EventLog.vue'
 import AvailabilityPanel from './panels/AvailabilityPanel.vue'
+import DiagramPanel from './panels/DiagramPanel.vue'
 import MetricPanel from './panels/MetricPanel.vue'
 import NotePanel from './panels/NotePanel.vue'
 import ProblemsPanel from './panels/ProblemsPanel.vue'
 import StatusPanel from './panels/StatusPanel.vue'
 
-/** `focus`: what is chosen at the top; null for All, 'waiting' while a host is yet to be picked. */
-const props = defineProps<{ widget: Widget; when: When; focus?: Focus | null | 'waiting' }>()
+/** `focus`: what is chosen at the top; null for All, 'waiting' while a host is yet to be picked. `dashboard`
+ * and `index`: where the panel is kept, which a diagram is drawn from. */
+const props = defineProps<{ widget: Widget; when: When; focus?: Focus | null | 'waiting'; dashboard?: number; index?: number }>()
 const emit = defineEmits<{ zoom: [span: { from: number; to: number }] }>()
 
 const follows = computed(() => 'follows' in props.widget && props.widget.follows === true)
@@ -96,6 +98,8 @@ const title = computed(() => {
     }
     case 'note':
       return ''
+    case 'diagram':
+      return w.name ? w.name.replace(/\.(drawio|svg|xml)$/i, '') : 'Diagram'
   }
   return ''
 })
@@ -126,5 +130,9 @@ const logSpan = () => {
     </template>
     <AvailabilityPanel v-else-if="widget.type === 'availability'" :scope="scope" :when="when" :rows="lineRows" />
     <NotePanel v-else-if="widget.type === 'note'" :text="widget.text" />
+    <template v-else-if="widget.type === 'diagram'">
+      <p v-if="!widget.drawing" class="none">Choose a drawing: a .drawio file, or an SVG draw.io exported</p>
+      <DiagramPanel v-else-if="dashboard !== undefined && index !== undefined" :dashboard="dashboard" :panel="index" :drawn="`${widget.drawing.length}:${widget.name ?? ''}`" @worst="worst = $event" />
+    </template>
   </section>
 </template>

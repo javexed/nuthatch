@@ -63,6 +63,7 @@ it.
 | Alerts | alerts or notifications within the range |
 | Uptime | the share of the range up or OK; for a group, the lowest hosts too |
 | Note | text; its web addresses are links |
+| Diagram | a draw.io drawing whose shapes take the states of the hosts and services they show ([below](#diagrams)) |
 
 A Number and a Graph are one panel: made larger, a number becomes a
 graph, and smaller, a graph a number.
@@ -85,6 +86,71 @@ shows, and what else its kind has); ⧉ duplicates it. Every change is
 kept at once; **Undo** (or Ctrl+Z) takes back one step. The ⋯ menu has
 sharing, **Export** and **Delete**. An exported file is read by any
 nuthatch since subjects, and files exported before them are read too.
+
+## Diagrams
+
+<img src="screenshots/desktop-diagram.png" alt="A diagram of the demo site: boxes for its hosts in rows, outlined in their states, with marks for services that are not OK and numbers on two of them" width="80%">
+
+A **Diagram** panel shows a drawing made in [draw.io](https://www.drawio.com)
+(diagrams.net), with each shape that names a host or a service in its
+state: an outline of the state's colour, a wash of it when not OK, a
+mark on a host's corner with how many of its services are not OK, and
+numbers written on the shape. A line can take a state too. A click on a
+shape opens the host's or service's page; hovering says its state and
+output. The gear shows the drawing it has, with **Download**: to change
+it, download it, open it in draw.io (the app, or app.diagrams.net),
+change and save it, and choose the file again (**Replace with**); *How to
+make or change a drawing* there says the same, step by step. It takes:
+
+- **a .drawio file**, drawn by nuthatch: boxes, rounded boxes, ellipses,
+  rhombuses, containers (swimlanes), text and lines with their arrows,
+  in the drawing's colours and fonts. Not drawn: pictures and icons; a
+  label's HTML gives bold, italic, a size and a colour, no more.
+- **an SVG draw.io exported** (File, Export as, SVG, with *Include a
+  copy of my diagram*): shown as draw.io drew it, icons too. The copy of
+  the drawing in it is where nuthatch finds its shapes.
+
+What a shape shows:
+
+- a line of its label that is a **host's name** (`web1`, or `web1 · web
+  server`): that host;
+- or its property **`nuthatch`** (draw.io: select it, Edit Data, add a
+  property), one or more separated by `;`:
+
+  | Value | Shows |
+  |---|---|
+  | `web1` | the host's state |
+  | `web1/http` | the service's state |
+  | `db1/postgres:time` | the number `time` of the service, written on the shape (with its unit, or else its name: `3 connections`) |
+
+  The first host or service gives the colour. A line only shows what its
+  property says.
+
+What the drawing names and nuthatch does not have is drawn dashed and
+grey, and counted at the panel's foot. A drawing is kept with the
+dashboard (so exporting it takes the drawing along), at most 900 KB as
+kept, and a dashboard at most 2 MB with all its drawings; a label is
+read up to 4000 characters, a compressed drawing up to 4 MB inflated: an SVG is kept without the pictures draw.io adds of each label,
+which are most of its size. [examples/demo-site.drawio](examples/demo-site.drawio)
+is the demo site's (`dev/`).
+
+**Safe to share.** A shared dashboard's drawing is seen by everyone, so
+nuthatch draws it on the server and shows only what a drawing is made
+of: an SVG keeps the elements, attributes and CSS of a drawing from a
+list, and loses any script, handler, link out and picture not inside the
+file; a .drawio file is drawn by nuthatch from numbers and text. The
+states are asked for as the one looking, like every panel's.
+
+**Elsewhere.** `GET /api/v1/diagram?dashboard=<id>` (or `?title=<its
+title>`), with `&panel=<its place among the panels>` (else the first
+diagram), answers the drawing with the states, as the one asking may see
+them: `{svg, worst, bound, missing}`. With `&format=svg` it is the SVG
+alone, which may load and run nothing, and, asked with an API token,
+`&base=<nuthatch's address>` makes each shape a link to its page there.
+A read-only token may ask for it: another page can show a site's
+diagram without a password. Such a token reads the labels of every
+diagram its user may see (their own dashboards and the shared ones); the
+states, as for any query, only of what that user may see.
 
 ## Time
 

@@ -10,12 +10,45 @@
 
 import type { CheckNumber, Dashboard, DashboardDraft, Layout, PanelSettings, Range, Scope, Series, Subject, Target, Widget } from '@nuthatch/api'
 import { RANGES } from '@nuthatch/api'
+import { cleanSvg, drawingOf } from './diagram/svg.ts'
+import { prepare } from './diagram/live.ts'
+import { XmlError, parseXml, serialize, setAttr } from './diagram/xml.ts'
 import { Refused } from './policy.ts'
 import type { DashboardRow } from './store.ts'
 
 const MAX_WIDGETS = 40
 const MAX_SERIES = 8
 const MAX_SUBJECTS = 20
+/** A drawing as kept: an SVG without draw.io's pictures of its labels is far smaller. */
+export const MAX_DRAWING = 900 * 1024
+
+/**
+ * A drawing as it is kept: read, so one that cannot be shown is refused
+ * now; an SVG kept made safe already, with its drawing beside it.
+ */
+export function keptDrawing(text: unknown): string {
+  // A diagram just put on the dashboard has none yet.
+  if (text === '' || text === undefined) return ''
+  if (typeof text !== 'string' || !text.trim()) throw new Refused('a diagram needs a drawing: a .drawio file or an SVG draw.io exported')
+  try {
+    let kept = text
+    // By the root element as parsed, as prepare() decides: nothing in front of it can pass an SVG off as a .drawio file.
+    const root = parseXml(text)
+    if (root.name === 'svg') {
+      const content = drawingOf(root)
+      if (!content) throw new XmlError('an SVG without its drawing: in draw.io, export it with "Include a copy of my diagram"')
+      const clean = cleanSvg(root)
+      setAttr(clean, 'content', content)
+      kept = serialize(clean)
+    }
+    if (kept.length > MAX_DRAWING) throw new Refused(`a drawing is at most ${MAX_DRAWING / 1024} KB as kept; this one is ${Math.round(kept.length / 1024)} KB`)
+    prepare(kept)
+    return kept
+  } catch (err) {
+    if (err instanceof XmlError) throw new Refused(`the drawing cannot be read: ${err.message}`)
+    throw err
+  }
+}
 
 function name(value: unknown, what: string, required: boolean): string | undefined {
   if (value === undefined || value === null || value === '') {
@@ -151,6 +184,10 @@ function settings(w: Record<string, unknown>): PanelSettings {
     case 'note':
       if (typeof w.text !== 'string' || w.text.length > 4000 || w.text.includes('\0')) throw new Refused('a note is text of at most 4000 letters')
       return { type: 'note', ...titled, text: w.text }
+    case 'diagram': {
+      const file = name(w.name, 'a file name', false)
+      return { type: 'diagram', ...titled, drawing: keptDrawing(w.drawing), ...(file ? { name: file } : {}) }
+    }
     default:
       throw new Refused(`no panel of the kind '${String(w.type)}'`)
   }
@@ -176,8 +213,13 @@ export function checkDraft(raw: Record<string, unknown>): DashboardDraft {
 }
 
 /** What the store keeps beside the title and sharing. */
+// A dashboard as kept, its drawings with it: at most this (every list of dashboards carries them).
+export const MAX_BODY = 2 * 1024 * 1024
+
 export function bodyOf(draft: DashboardDraft): string {
-  return JSON.stringify({ range: draft.range, ...(draft.subjects ? { subjects: draft.subjects } : {}), widgets: draft.widgets })
+  const body = JSON.stringify({ range: draft.range, ...(draft.subjects ? { subjects: draft.subjects } : {}), widgets: draft.widgets })
+  if (body.length > MAX_BODY) throw new Refused(`a dashboard is at most ${MAX_BODY / 1024 / 1024} MB as kept, its drawings with it; this one is ${Math.round(body.length / 1024)} KB`)
+  return body
 }
 
 export function fromRow(row: DashboardRow): Dashboard {
