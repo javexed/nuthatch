@@ -187,8 +187,10 @@ function numberText(b: Binding, states: States): string | null {
   const p = s.perf.find((x) => x.label === b.label)
   if (!p) return '–'
   const v = Math.abs(p.value) >= 100 ? Math.round(p.value) : Math.round(p.value * 100) / 100
-  // A count without a unit says what it counts: "3 clients", not "3".
-  return `${v}${p.unit === '%' ? '%' : p.unit ? ` ${p.unit}` : ` ${b.label}`}`
+  if (p.unit === '%') return `${v}%`
+  if (p.unit) return `${v} ${p.unit}`
+  // A count without a unit says what it counts: "3 clients", "1 client", not "3".
+  return `${v} ${v === 1 && /[^s]s$/.test(b.label) ? b.label.slice(0, -1) : b.label}`
 }
 
 interface Bounds {
@@ -279,16 +281,22 @@ function badge(b: Bounds, count: number, tone: Tone): XmlElement {
 
 /** Numbers on a shape, at its bottom right, one above the other. */
 function numberPills(b: Bounds, texts: string[]): XmlElement {
+  // Side by side along the bottom edge, from the right; a row that would be wider than the
+  // shape starts another above it.
   const g = el('g', { class: 'nh-numbers', 'pointer-events': 'none' })
-  let y = b.y + b.h - 4
+  const h = 16
+  let right = b.x + b.w - 4
+  let y = b.y + b.h - 4 - h
   for (const text of texts.slice().reverse()) {
     const w = text.length * 6.6 + 10
-    const h = 16
-    const x = b.x + b.w - 4 - w
-    y -= h
+    if (right - w < b.x + 4 && right < b.x + b.w - 4) {
+      right = b.x + b.w - 4
+      y -= h + 3
+    }
+    const x = right - w
     g.children.push(el('rect', { x: r1(x), y: r1(y), width: r1(w), height: h, rx: 8, fill: '#1E293B', 'fill-opacity': 0.85 }))
     g.children.push(el('text', { x: r1(x + w / 2), y: r1(y + 11.5), 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 'bold', 'font-family': 'Helvetica, Arial, sans-serif', fill: '#FFFFFF' }, [text]))
-    y -= 3
+    right = x - 4
   }
   return g
 }

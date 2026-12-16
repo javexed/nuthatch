@@ -192,6 +192,30 @@ describe('the states on a drawing', () => {
     })
   }
 
+  it('writes several numbers side by side, a count in its own words', () => {
+    const p = prepare(FILE.replace('nuthatch="db1; db1/pg:connections"', 'nuthatch="db1; db1/pg:used; db1/pg:clients; db1/pg:connections"'))
+    const states = statesFrom([{ name: 'db1', backend: 'site', state: 0 }], [
+      { host_name: 'db1', description: 'pg', backend: 'site', state: 0, perf_data: 'used=80.8%;85;95 clients=1 connections=3' },
+    ])
+    applyStates(p, bindingsOf(p.model, []), states)
+    const out = serialize(p.svg)
+    expect(out).toContain('>80.8%</text>')
+    expect(out).toContain('>1 client</text>')
+    expect(out).toContain('>3 connections</text>')
+    // Along the bottom while they fit, in the order given; another row above when not. The shape
+    // is 120 wide at x 340: "1 client" and "80.8%" share a row, "3 connections" has its own.
+    const pills = [...out.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="16"/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]) }))
+    expect(pills).toHaveLength(3)
+    const [connections, clients, used] = pills as [(typeof pills)[0], (typeof pills)[0], (typeof pills)[0]]
+    expect(clients.y).toBe(used.y)
+    expect(used.x + used.w).toBeLessThanOrEqual(clients.x)
+    expect(clients.y).toBeLessThan(connections.y)
+    for (const r of pills) {
+      expect(r.x).toBeGreaterThanOrEqual(344)
+      expect(r.x + r.w).toBeLessThanOrEqual(456)
+    }
+  })
+
   it('says what it does not find, and links to a base when asked', () => {
     const p = prepare(FILE)
     const summary = applyStates(p, bindingsOf(p.model, ['web1']), statesFrom([{ name: 'web1', backend: 'site', state: 1 }], []), { base: 'https://nuthatch.example' })
