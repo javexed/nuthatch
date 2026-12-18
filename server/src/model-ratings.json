@@ -1,6 +1,6 @@
 {
   "about": "How models did as nuthatch's assistant, with dev/assistant-bench on the demo site (docs/assistant.md). good: right every run; mixed: right in half or more; poor: right in fewer than half, or too slow. gpu_gb: memory the model needs to run on the GPU alone.",
-  "tested": "2026-12-01",
+  "tested": "2026-12-04",
   "models": {
     "ornith:9b": {
       "rating": "mixed",
@@ -37,6 +37,14 @@
     "qwen3-vl:8b": {
       "rating": "poor",
       "gpu_gb": 9
+    },
+    "bonsai-2:9b": {
+      "rating": "poor",
+      "gpu_gb": 5
+    },
+    "mimo-v2.6:9b": {
+      "rating": "poor",
+      "gpu_gb": 10
     }
   }
 }

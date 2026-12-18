@@ -122,12 +122,14 @@ Ollama runs part of it on the CPU, right as often but slower.
 | `gemma4:e4b`, `granite4:tiny-h` | 7 to 10 GB | 0 of 10 | | | under 10 s | poor: wrong answers |
 | `mistral:7b`, `granite3.3:8b`, `gemma4:e2b` | 7 to 8 GB | 0 of 10 | | | under 10 s | poor: looked nothing up |
 | `qwen3-vl:8b` | 9 GB | | | | minutes | poor: too slow |
+| `bonsai-2:9b` | 5 GB | 1 of 10 | 0 of 5 | 1 of 5 | about 7 s | poor: says none are down, miscounts |
+| `mimo-v2.6:9b` | 10 GB | 0 of 10 | | | about 17 s | poor: says none are down, miscounts |
 
-Tested on 2026-12-01 with an 8 GB GPU. No model that fits 8 GB was right
-every time, nor even reliably: for a site with problems, a small local
-model is a guess. Larger models (16 GB and more) are not rated yet, nor
-the families that need a newer Ollama than 0.32 (bonsai-2, mimo, nimble,
-nemotron-3.5), nor Claude; Test rates any of them on a site.
+Tested on 2026-12-01 with an 8 GB GPU, and bonsai-2 and mimo on
+2026-12-04 with Ollama 0.40.19. No model that fits 8 GB was right every
+time, nor even reliably: for a site with problems, a small local model is
+a guess. Larger models (16 GB and more) are not rated yet, nor nimble and
+nemotron-3.5, nor Claude; Test rates any of them on a site.
 
 To rate others: `dev/up naemon`, `dev/up checkd`, pull the models, then
 `dev/assistant-bench --write MODEL...`.
