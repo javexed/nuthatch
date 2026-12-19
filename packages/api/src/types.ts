@@ -121,8 +121,29 @@ export interface AssistantTurn {
   text: string
 }
 
+/** What the assistant can propose: the user applies it, or not. */
+export const ASSISTANT_ACTIONS = ['acknowledge', 'downtime', 'recheck', 'comment'] as const
+export type AssistantActionKind = (typeof ASSISTANT_ACTIONS)[number]
+
+/** An action the assistant proposes, checked by the server when proposed. */
+export interface AssistantAction {
+  backend: string
+  action: AssistantActionKind
+  /** 1 to 20 hosts or services. */
+  targets: { host: string; service?: string }[]
+  /** For acknowledge, downtime and comment. */
+  comment?: string
+  /** For downtime: from when it is applied, 1 to 168 hours. */
+  hours?: number
+}
+
 /** What the assistant sends while it answers. */
-export type AssistantEvent = { kind: 'text'; text: string } | { kind: 'tool'; text: string } | { kind: 'done'; steps: number } | { kind: 'error'; error: string }
+export type AssistantEvent =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; text: string }
+  | { kind: 'action'; action: AssistantAction }
+  | { kind: 'done'; steps: number }
+  | { kind: 'error'; error: string }
 
 export interface Sort {
   column: string
@@ -175,6 +196,8 @@ export interface Command {
   backend: string
   command: string
   args: (string | number)[]
+  /** Applied from a card the assistant proposed: said in the audit log. */
+  via?: 'assistant'
 }
 
 export interface Token {

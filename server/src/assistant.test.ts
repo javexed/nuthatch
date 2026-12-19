@@ -1,7 +1,8 @@
 import type { QueryAnswer } from '@nuthatch/api'
 import { describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
-import { Assistant, judgeCount, judgeHosts, type Reader, conversation, describe as describeTool, fit, run } from './assistant.ts'
+import { Assistant, judgeCount, judgeHosts, type Reader, conversation, describe as describeTool, fit, propose, run } from './assistant.ts'
+import { Refused } from './policy.ts'
 import { type Send, type Streamed, anthropicModel } from './models.ts'
 import { Limiter } from './auth.ts'
 import type { Backend } from './backend.ts'
@@ -160,6 +161,173 @@ describe('the assistant', () => {
     expect(await all(assistant.answer('ann', [{ role: 'user', text: 'a' }], undefined, r, new AbortController().signal, () => undefined))).toEqual([{ kind: 'error', error: 'the model declined to answer this' }])
     expect(await all(assistant.answer('ann', [{ role: 'user', text: 'a' }], undefined, r, new AbortController().signal, () => undefined))).toEqual([{ kind: 'error', error: 'the answer was cut off' }])
     expect(r.asked).toEqual([])
+  })
+})
+
+describe('actions the assistant proposes', () => {
+  const proposing = (refusal?: string): Reader & { proposed: unknown[] } => {
+    const proposed: unknown[] = []
+    return {
+      ...reader(),
+      proposed,
+      propose: async (action) => {
+        proposed.push(action)
+        if (refusal !== undefined) throw new Refused(refusal)
+      },
+    }
+  }
+
+  it('checks what the model proposes before the reader is asked', async () => {
+    const r = proposing()
+    const ok = await propose('p1', { backend: 'site', action: 'acknowledge', targets: [{ host: 'db1', service: 'disk' }, { host: 'db1', service: 'disk' }, { host: 'db2' }], comment: '  slow disk,\n  replacement ordered ' }, r)
+    expect(ok.result.error).toBe(false)
+    expect(ok.action).toEqual({ backend: 'site', action: 'acknowledge', targets: [{ host: 'db1', service: 'disk' }, { host: 'db2' }], comment: 'slow disk, replacement ordered' })
+    expect(r.proposed).toEqual([ok.action])
+
+    const down = await propose('p2', { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching', hours: 2 }, r)
+    expect(down.action).toMatchObject({ action: 'downtime', hours: 2, comment: 'patching' })
+    const again = await propose('p3', { backend: 'site', action: 'recheck', targets: [{ host: 'web1', service: '' }] }, r)
+    expect(again.action).toEqual({ backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] })
+
+    const bad = [
+      { backend: 'site', action: 'disable_checks', targets: [{ host: 'web1' }] },
+      { backend: 'site', action: 'recheck', targets: [] },
+      { backend: 'site', action: 'recheck', targets: Array.from({ length: 21 }, (_, n) => ({ host: `h${n}` })) },
+      { backend: 'site', action: 'recheck', targets: [{ host: 'web1;x' }] },
+      { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }], comment: 'why' },
+      { backend: 'site', action: 'acknowledge', targets: [{ host: 'web1' }] },
+      { backend: 'site', action: 'acknowledge', targets: [{ host: 'web1' }], comment: '   ' },
+      { backend: 'site', action: 'acknowledge', targets: [{ host: 'web1' }], comment: 'x'.repeat(501) },
+      { backend: 'site', action: 'acknowledge', targets: [{ host: 'web1' }], comment: 'known', hours: 2 },
+      { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching' },
+      { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching', hours: 169 },
+      { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching', hours: 1.5 },
+      { backend: 'site\nx', action: 'recheck', targets: [{ host: 'web1' }] },
+    ]
+    const before = r.proposed.length
+    for (const input of bad) {
+      const got = await propose('px', input, r)
+      expect(got.result.error, JSON.stringify(input)).toBe(true)
+      expect(got.action).toBeUndefined()
+    }
+    expect(r.proposed).toHaveLength(before)
+
+    const refused = await propose('p4', { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] }, proposing('this user is read-only'))
+    expect(refused).toEqual({ result: { id: 'p4', name: 'propose_action', error: true, content: 'this user is read-only' } })
+    expect((await propose('p5', { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] }, reader())).result.error).toBe(true)
+  })
+
+  it('is offered only where the user can apply it, and sends the card, not a tool line', async () => {
+    const store = new Store(':memory:')
+    const send = scripted(
+      { content: [{ type: 'tool_use', id: 'u1', name: 'propose_action', input: { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] } }], stop: 'tool_use' },
+      { content: [{ type: 'text', text: 'Proposed a recheck.' }], stop: 'end_turn' },
+      { content: [{ type: 'text', text: 'It is on the page.' }], stop: 'end_turn' },
+    )
+    const assistant = new Assistant(store, { on: true, model: 'claude-opus-5-5', effort: 'medium', users: ['ann'] }, { anthropic: anthropicModel(send) })
+    assistant.setKey('test-key-not-real-0123456789')
+    const said = await all(assistant.answer('ann', [{ role: 'user', text: 'recheck web1' }], undefined, proposing(), new AbortController().signal, () => undefined))
+    expect(said).toEqual([
+      { kind: 'action', action: { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] } },
+      { kind: 'text', text: 'Proposed a recheck.' },
+      { kind: 'done', steps: 2 },
+    ])
+    const names = (n: number) => (send.sent[n]?.params.tools as { name: string }[]).map((t) => t.name)
+    expect(names(0)).toContain('propose_action')
+    expect(JSON.stringify(send.sent[0]?.params.system)).toContain('propose_action')
+
+    // Without a way to apply it (the model test, MCP): not offered, and the
+    // model is told it changes nothing.
+    await all(assistant.answer('ann', [{ role: 'user', text: 'recheck web1' }], undefined, reader(), new AbortController().signal, () => undefined))
+    expect(names(2)).not.toContain('propose_action')
+    expect(JSON.stringify(send.sent[2]?.params.system)).toContain('You can read but change nothing')
+  })
+
+  it('proposes at most five cards in one answer', async () => {
+    const store = new Store(':memory:')
+    const call = (n: number) => ({ type: 'tool_use' as const, id: `u${n}`, name: 'propose_action', input: { backend: 'site', action: 'recheck', targets: [{ host: `web${n}` }] } })
+    const send = scripted({ content: [1, 2, 3, 4, 5, 6].map(call), stop: 'tool_use' }, { content: [{ type: 'text', text: 'Done.' }], stop: 'end_turn' })
+    const assistant = new Assistant(store, { on: true, model: 'claude-opus-5-5', effort: 'medium', users: ['ann'] }, { anthropic: anthropicModel(send) })
+    assistant.setKey('test-key-not-real-0123456789')
+    const said = await all(assistant.answer('ann', [{ role: 'user', text: 'recheck all' }], undefined, proposing(), new AbortController().signal, () => undefined))
+    expect(said.filter((e) => e.kind === 'action')).toHaveLength(5)
+    const results = (send.sent[1]?.params.messages as { content: { content: string; is_error?: boolean }[] }[])[2]?.content
+    expect(results?.[5]).toMatchObject({ content: 'at most 5 proposals in one answer', is_error: true })
+  })
+})
+
+describe('proposed actions over HTTP', () => {
+  function site(send: Send) {
+    const lines: string[] = []
+    // ann: an admin. ops: a contact that may send commands. guest: one that may not.
+    const submits: Record<string, number> = { ann: 1, ops: 1, guest: 0 }
+    const backend: Backend = {
+      name: 'site',
+      query: async (request) => {
+        if (request.startsWith('GET contactgroups')) return [['admins', ['ann']]]
+        if (request.startsWith('GET contacts')) return [[submits[/Filter: name = (\S+)/.exec(request)?.[1] ?? ''] ?? 0]]
+        if (request.includes('Stats:')) return [[1]]
+        if (request.startsWith('GET services\nColumns: host_name description')) return request.includes('= web1') ? [['web1', 'http']] : []
+        if (request.startsWith('GET hosts\nColumns: name')) return request.includes('= web1') ? [['web1']] : []
+        return []
+      },
+      command: async (line) => {
+        lines.push(line)
+      },
+      enforcesAuth: async () => true,
+    }
+    const store = new Store(':memory:')
+    const assistant = new Assistant(store, { on: true, model: 'claude-opus-5-5', effort: 'medium', users: ['ann', 'ops', 'guest'] }, { anthropic: anthropicModel(send) })
+    assistant.setKey('test-key-not-real-0123456789')
+    const app = buildApp({
+      backends: [backend],
+      store,
+      events: new Events([]),
+      roles: new RolesConfig({ authorized_contactgroup_for_all_hosts: ['admins'], authorized_contactgroup_for_all_host_commands: ['admins'] }),
+      limiter: new Limiter(),
+      cookieSecure: false,
+      assistant,
+    })
+    const as = (user: string) => ({ Authorization: `Bearer ${store.newToken(user, 't').token}`, 'Content-Type': 'application/json' })
+    const call = (method: string, path: string, user: string, body?: unknown) => app.request(path, { method, headers: as(user), body: body === undefined ? undefined : JSON.stringify(body) })
+    return { lines, store, call }
+  }
+  const ack = (host: string, service: string) => ({
+    content: [{ type: 'tool_use' as const, id: 'u1', name: 'propose_action', input: { backend: 'site', action: 'acknowledge', targets: [{ host, service }], comment: 'known' } }],
+    stop: 'tool_use',
+  })
+  const end = { content: [{ type: 'text' as const, text: 'Proposed.' }], stop: 'end_turn' }
+  const toolAnswer = (send: ReturnType<typeof scripted>) => (send.sent[1]?.params.messages as { content: { content: string; is_error?: boolean }[] }[])[2]?.content[0]
+
+  it('shows a card the user may apply, and the command it sends says so in the audit log', async () => {
+    const send = scripted(ack('web1', 'http'), end)
+    const { call, lines, store } = site(send)
+    const answer = await (await call('POST', '/api/v1/assistant', 'ops', { turns: [{ role: 'user', text: 'ack http' }] })).text()
+    expect(answer).toContain('event: action')
+    expect(answer).toContain('"targets":[{"host":"web1","service":"http"}]')
+    expect(lines).toEqual([])
+
+    const applied = await call('POST', '/api/v1/command', 'ops', { backend: 'site', command: 'ACKNOWLEDGE_SVC_PROBLEM', args: ['web1', 'http', '2', '1', '0', '-', 'known'], via: 'assistant' })
+    expect(applied.status).toBe(200)
+    expect(lines).toHaveLength(1)
+    expect(store.auditTail(5).find((row) => row.action === 'command')?.detail).toMatch(/^\[\d+\] ACKNOWLEDGE_SVC_PROBLEM;web1;http;2;1;0;ops;known \(proposed by the assistant\)$/)
+    expect((await call('POST', '/api/v1/command', 'ops', { backend: 'site', command: 'SCHEDULE_FORCED_HOST_CHECK', args: ['web1', '1'], via: 'chat' })).status).toBe(400)
+  })
+
+  it('shows no card for what the user may not send, or cannot see', async () => {
+    const guest = scripted(ack('web1', 'http'), end)
+    const answer = await (await site(guest).call('POST', '/api/v1/assistant', 'guest', { turns: [{ role: 'user', text: 'ack http' }] })).text()
+    expect(answer).not.toContain('event: action')
+    expect(toolAnswer(guest)).toMatchObject({ is_error: true, content: 'web1 / http: this user is not a contact that may send commands (can_submit_commands)' })
+
+    const gone = scripted(ack('web9', 'http'), end)
+    const missing = await (await site(gone).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'ack http' }] })).text()
+    expect(missing).not.toContain('event: action')
+    expect(toolAnswer(gone)).toMatchObject({ is_error: true, content: 'not found on site, or not shown to this user: web9 / http' })
+
+    const elsewhere = scripted({ ...ack('web1', 'http'), content: [{ ...ack('web1', 'http').content[0]!, input: { backend: 'other', action: 'recheck', targets: [{ host: 'web1' }] } }] }, end)
+    await (await site(elsewhere).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'recheck' }] })).text()
+    expect(toolAnswer(elsewhere)).toMatchObject({ is_error: true, content: "no backend 'other'" })
   })
 })
 

@@ -7,8 +7,10 @@ problems are one. A problem host's or service's page also gets an
 page: Claude through Anthropic's API, a local model through Ollama, or any
 service that speaks OpenAI's chat completions.
 
-It can only read. It acknowledges nothing, sets no downtime and changes
-no config; where an action would help, it says which.
+It changes nothing by itself. Where an acknowledgement, a downtime, a
+recheck or a comment would help, it can propose one as a card in the chat,
+which the user applies or not: see
+[Actions it proposes](#actions-it-proposes).
 
 ## Setting it up
 
@@ -78,6 +80,34 @@ contact's hosts gets an assistant limited the same way, and columns or
 tables that need a role need it here too. A site's rows come from that
 site's nuthatch, as they do on the pages.
 
+## Actions it proposes
+
+The assistant can propose four actions, the same as the host's and
+service's pages: **acknowledge**, **downtime**, **recheck** and
+**comment**. Each shows as a card under the answer: what it does, on which
+backend, every host or service it is about, the comment and, for a
+downtime, how many hours from when it is applied (the card shows until
+when). The comment and the hours can be changed; the objects cannot.
+**Apply** sends it, **Dismiss** takes the card away.
+
+- Nothing is sent until the user applies it. Apply sends the commands
+  the pages' buttons would (an acknowledgement that stays until the
+  object recovers and notifies; a fixed downtime, for a host its
+  services too) to the same endpoint, with the same checks as the user's
+  own clicks. The audit log marks them "(proposed by the assistant)".
+- A card is checked before it is shown: each object has to be there and
+  shown to the user, and the user has to be allowed to send commands
+  about it. Otherwise there is no card, and the model is told why. For a
+  site reached through its nuthatch, that site decides when the card is
+  applied.
+- A card is about 1 to 20 objects on one backend; a downtime lasts 1
+  to 168 hours (7 days); an answer has at most 5 cards. Checks or
+  notifications off, check results, deleting and config are not
+  proposed: the assistant says where they are.
+- A card is applied once. Clear takes all of them away.
+- The model test and MCP propose nothing: there, the assistant only
+  reads.
+
 ## What leaves the machine
 
 Each question, the conversation before it, and what the assistant reads
@@ -87,12 +117,14 @@ on this machine, nothing leaves it. See
 [SECURITY.md](../SECURITY.md#what-leaves-the-machine).
 
 What a monitored host writes reaches the model as data. A host could
-write output meant to steer it; with no tool that changes anything, the
-most that can do is a misleading answer.
+write output meant to steer it. The model is told not to follow it, but
+the most it can do is a misleading answer, or a card the user is shown in
+full and has to apply: read a card before applying it.
 
 ## Limits
 
-- One answer at a time per user, of at most 12 requests to the model.
+- One answer at a time per user, of at most 12 requests to the model,
+  and at most 5 cards.
 - A conversation is kept in the browser while the page is open, up to 40
   turns; nothing of it is kept on the server.
 - Each answer is logged with its steps and tokens in the audit log, not

@@ -6,7 +6,7 @@ import { createReadStream, readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
-import type { AgentRow, AssistantState, BackendStatus, QueryAnswer, Role, Session as SessionAnswer, StatsAnswer } from '@nuthatch/api'
+import type { AgentRow, AssistantAction, AssistantState, BackendStatus, QueryAnswer, Role, Session as SessionAnswer, StatsAnswer } from '@nuthatch/api'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -639,6 +639,53 @@ export function buildApp(deps: Deps): Hono<Env> {
     return c.json(combineStats(parts, checkHeaders(lines, true, everything)))
   })
 
+  /** Why the user may not send a command about this, or nothing when they may. */
+  async function commandRefusal(user: string, backend: Backend, target: Target): Promise<string | undefined> {
+    const { roles, canSubmit } = await who(user)
+    const byRole = roles.has('all_host_commands') || (isService(target) && roles.has('all_service_commands'))
+    if (roles.has('read_only')) return 'this user is read-only'
+    if (byRole) return undefined
+    if (canSubmit[backend.name] !== true) return 'this user is not a contact that may send commands (can_submit_commands)'
+    if (!(await backend.enforcesAuth())) return 'this backend does not limit what a user sees (AuthUser); commands need the role all_host_commands here'
+    if (!(await sees(backend, user, target))) return "not one of this user's hosts or services"
+    return undefined
+  }
+
+  /**
+   * An action the assistant proposes to the user, checked before it is
+   * shown: each object is there for them, and they may send it. A site
+   * reached through its nuthatch decides that when the card is applied.
+   */
+  async function proposable(user: string, readOnly: boolean, action: AssistantAction): Promise<void> {
+    if (readOnly) throw new Refused('this login may only read')
+    const backend = deps.backends.find((b) => b.name === action.backend)
+    if (!backend && !remotes.some((r) => r.owns(action.backend))) throw new Refused(`no backend '${action.backend}'`)
+    const hosts = action.targets.filter((t) => t.service === undefined)
+    const services = action.targets.filter((t) => t.service !== undefined)
+    const missing: string[] = []
+    if (hosts.length > 0) {
+      const headers = hosts.map((t) => `Filter: name = ${t.host}`)
+      if (hosts.length > 1) headers.push(`Or: ${hosts.length}`)
+      const found = await queryAs(user, { table: 'hosts', columns: ['name'], headers, backends: [action.backend], limit: 100 })
+      const there = new Set(found.rows.map((r) => String(r.name)))
+      for (const t of hosts) if (!there.has(t.host)) missing.push(t.host)
+    }
+    if (services.length > 0) {
+      const headers = services.flatMap((t) => [`Filter: host_name = ${t.host}`, `Filter: description = ${t.service}`, 'And: 2'])
+      if (services.length > 1) headers.push(`Or: ${services.length}`)
+      const found = await queryAs(user, { table: 'services', columns: ['host_name', 'description'], headers, backends: [action.backend], limit: 100 })
+      const there = new Set(found.rows.map((r) => `${String(r.host_name)}\0${String(r.description)}`))
+      for (const t of services) if (!there.has(`${t.host}\0${t.service}`)) missing.push(`${t.host} / ${t.service}`)
+    }
+    if (missing.length > 0) throw new Refused(`not found on ${action.backend}, or not shown to this user: ${missing.join(', ')}`)
+    if (!backend) return
+    for (const t of action.targets) {
+      const target: Target = t.service === undefined ? { kind: 'host', host: t.host } : { kind: 'service', host: t.host, service: t.service }
+      const refusal = await commandRefusal(user, backend, target)
+      if (refusal !== undefined) throw new Refused(`${t.service === undefined ? t.host : `${t.host} / ${t.service}`}: ${refusal}`)
+    }
+  }
+
   /**
    * Whether the user, as a contact, sees what a command is about: asked of
    * the engine with `AuthUser`, the way the lists are.
@@ -830,10 +877,13 @@ export function buildApp(deps: Deps): Hono<Env> {
     const { user, peer } = c.get('identity')
     const sent = await body(c)
     if (peer?.readOnly) return c.json({ error: `${peer.name} may only read here` }, 403)
+    // Applied from a card the assistant proposed: said in the audit log.
+    if (sent.via !== undefined && sent.via !== 'assistant') throw new Refused("via is 'assistant' or left out")
+    const via = sent.via === 'assistant' ? ' (proposed by the assistant)' : ''
     const site = remotes.find((r) => typeof sent.backend === 'string' && r.owns(sent.backend))
     if (site) {
       // The site decides, and keeps its own record of it.
-      const line = `${String(sent.command)};${Array.isArray(sent.args) ? sent.args.join(';') : ''}`.slice(0, 500)
+      const line = `${`${String(sent.command)};${Array.isArray(sent.args) ? sent.args.join(';') : ''}`.slice(0, 500)}${via}`
       try {
         await site.session(user)
         const passed = await site.call(user, 'POST', '/api/v1/command', { ...sent, backend: site.theirs(sent.backend as string) ?? sent.backend })
@@ -850,17 +900,9 @@ export function buildApp(deps: Deps): Hono<Env> {
       throw new Refused('a command has a name and a list of arguments, as texts')
     }
     const checked = checkCommand(sent.command, sent.args as string[], user, now())
-    const { roles, canSubmit } = await who(user)
-    const byRole = roles.has('all_host_commands') || (isService(checked.target) && roles.has('all_service_commands'))
-    let refusal: string | undefined
-    if (roles.has('read_only')) refusal = 'this user is read-only'
-    else if (byRole) refusal = undefined
-    else if (canSubmit[backend.name] !== true) refusal = 'this user is not a contact that may send commands (can_submit_commands)'
-    else if (!(await backend.enforcesAuth())) {
-      refusal = 'this backend does not limit what a user sees (AuthUser); commands need the role all_host_commands here'
-    } else if (!(await sees(backend, user, checked.target))) refusal = "not one of this user's hosts or services"
+    const refusal = await commandRefusal(user, backend, checked.target)
     if (refusal !== undefined) {
-      deps.store.audit(user, backend.name, 'command refused', `${checked.line}: ${refusal}`)
+      deps.store.audit(user, backend.name, 'command refused', `${checked.line}${via}: ${refusal}`)
       return c.json({ error: refusal }, 403)
     }
     try {
@@ -868,7 +910,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 502)
     }
-    deps.store.audit(user, backend.name, 'command', peer ? `${checked.line} (through ${peer.name})` : checked.line)
+    deps.store.audit(user, backend.name, 'command', `${checked.line}${peer ? ` (through ${peer.name})` : ''}${via}`)
     if (/^SCHEDULE_(FORCED_)?(HOST|SVC|HOST_SVC)_CHECKS?$/.test(sent.command)) deps.events.expectCheck(backend.name)
     return c.json({ sent: checked.line })
   })
@@ -1237,7 +1279,7 @@ export function buildApp(deps: Deps): Hono<Env> {
   // a line for each thing it looks at. It reads as the user, through the
   // same checks as the pages.
   app.post('/api/v1/assistant', async (c) => {
-    const { user, peer } = c.get('identity')
+    const { user, peer, readOnly } = c.get('identity')
     const assistant = deps.assistant
     if (!assistant) throw new Refused('the assistant is not set up on this server ([assistant] in its config)')
     if (peer || !assistant.allows(user)) throw new Forbidden('the assistant is not turned on for this user')
@@ -1247,6 +1289,7 @@ export function buildApp(deps: Deps): Hono<Env> {
     const reader: Reader = {
       query: (query) => queryAs(user, query),
       graph: (backend, host, service, hours) => graphAs(user, backend, host, service, hours),
+      propose: (action) => proposable(user, readOnly === true, action),
     }
     const spent = (steps: number, input: number, output: number) => deps.store.audit(user, '', 'assistant', `${steps} steps, ${input} tokens in, ${output} out`)
     return streamSSE(c, async (stream) => {

@@ -30,8 +30,9 @@ carries it on with the languages, models and ways of working of today:
   reload.
 - **A phone as much as a desk.** Installable as an app, with
   notifications pushed to it and swipes for the everyday actions.
-- **Models in the loop.** An assistant that reads the engines and
-  explains a problem, with Claude, a local model on Ollama, or any
+- **Models in the loop.** An assistant that reads the engines,
+  explains a problem and proposes an acknowledgement or downtime for you
+  to apply, with Claude, a local model on Ollama, or any
   OpenAI-compatible service; and read-only tools over MCP for AI
   clients such as Claude Code.
 - **Built a new way.** Much of the code is written by an AI model
@@ -336,8 +337,8 @@ here and in the Android app, are made from `docs/logo.svg` by
 - `[notifications]`: on phones and desktops, see
   [docs/notifications.md](docs/notifications.md).
 - `[agents]` and `[backend.agents]`: see [docs/agents.md](docs/agents.md).
-- `[assistant]`: a chat that reads the engines and explains problems,
-  by Claude, a local model on Ollama, or an OpenAI-compatible service;
+- `[assistant]`: a chat that reads the engines, explains problems and
+  proposes actions you apply, by Claude, a local model on Ollama, or an OpenAI-compatible service;
   see [docs/assistant.md](docs/assistant.md).
 
 ## Dependencies

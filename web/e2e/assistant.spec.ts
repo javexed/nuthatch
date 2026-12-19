@@ -2,7 +2,7 @@
 // question from a host's or service's page carries that page. The model
 // itself is not asked: its answer is played back as the server sends it.
 import { type Page, expect, test } from '@playwright/test'
-import { fits, goTo, login, logout, send } from './helpers'
+import { ENGINES, fits, goTo, livestatus, login, logout, send } from './helpers'
 
 /** Answers every question with these events, as the server's stream does. */
 async function answers(page: Page, events: Record<string, unknown>[]) {
@@ -181,4 +181,102 @@ test('is not offered to whom it is not for', async ({ page }) => {
   await login(page, 'ops')
   // ops may use it but not set its key; a key is set by the tests above.
   await expect(page.getByRole('button', { name: 'Assistant' })).toBeVisible()
+})
+
+/** The assistant on, with a key, as the tests before leave it or not. */
+async function ready(page: Page) {
+  await goTo(page, 'Config')
+  const card = page.getByRole('form', { name: 'Assistant' })
+  await expect(card).toBeVisible()
+  if (!(await card.getByRole('button', { name: 'Remove key' }).isVisible())) {
+    await card.getByLabel('API key').fill('e2e-key-not-real-0000000000')
+    await card.getByRole('button', { name: 'Save' }).click()
+    await expect(card.getByRole('button', { name: 'Remove key' })).toBeVisible()
+  }
+}
+
+/** Opens the chat, asks, and waits for the answer to end. */
+async function ask(page: Page, question: string) {
+  // Closed after a page load.
+  await page.getByRole('button', { name: 'Assistant' }).click()
+  const panel = page.getByRole('complementary', { name: 'Assistant' })
+  await panel.getByLabel('Question').fill(question)
+  await panel.getByLabel('Question').press('Enter')
+  await expect(panel.getByRole('button', { name: 'Ask' })).toBeVisible()
+  return panel
+}
+
+for (const engine of ENGINES) {
+  test(`applies an acknowledgement it proposes, as edited, on ${engine}`, async ({ page }) => {
+    await login(page, 'admin')
+    await ready(page)
+    await send(engine, 'PROCESS_SERVICE_CHECK_RESULT;gw1;ping;2;CRITICAL - e2e card')
+    await expect.poll(async () => (await livestatus(engine, 'GET services\nColumns: state acknowledged\nFilter: host_name = gw1\nFilter: description = ping'))[0]).toEqual([2, 0])
+    const mark = `e2e card ${engine} ${Date.now()}`
+    await answers(page, [
+      { kind: 'action', action: { backend: engine, action: 'acknowledge', targets: [{ host: 'gw1', service: 'ping' }], comment: 'proposed text' } },
+      { kind: 'text', text: 'Proposed an acknowledgement.' },
+      { kind: 'done', steps: 2 },
+    ])
+    await page.goto('/')
+    const panel = await ask(page, 'acknowledge gw1 ping')
+    const card = panel.getByRole('group', { name: 'Acknowledge: gw1 / ping' })
+    await expect(card).toBeVisible()
+    await expect(card.getByLabel('Comment')).toHaveValue('proposed text')
+    // Nothing is sent until it is applied.
+    expect((await livestatus(engine, 'GET services\nColumns: acknowledged\nFilter: host_name = gw1\nFilter: description = ping'))[0]).toEqual([0])
+    await card.getByLabel('Comment').fill(mark)
+    await card.getByRole('button', { name: 'Apply' }).click()
+    await expect(card.getByText('Sent')).toBeVisible()
+    await expect(card.getByRole('button', { name: 'Apply' })).toBeHidden()
+    await expect(card.getByLabel('Comment')).toBeDisabled()
+    await fits(page)
+    await expect.poll(async () => (await livestatus(engine, 'GET services\nColumns: acknowledged\nFilter: host_name = gw1\nFilter: description = ping'))[0]).toEqual([1])
+    const comments = await livestatus(engine, `GET comments\nColumns: author comment\nFilter: host_name = gw1\nFilter: service_description = ping\nFilter: comment = ${mark}`)
+    expect(comments).toEqual([['admin', mark]])
+    const audit = (await (await page.request.get('/api/v1/audit')).json()) as { action: string; detail: string }[]
+    expect(audit.some((row) => row.action === 'command' && row.detail.includes(mark) && row.detail.endsWith('(proposed by the assistant)'))).toBe(true)
+
+    await send(engine, 'REMOVE_SVC_ACKNOWLEDGEMENT;gw1;ping')
+    await send(engine, 'PROCESS_SERVICE_CHECK_RESULT;gw1;ping;0;OK - e2e card')
+  })
+}
+
+test('applies a downtime for the hours set, and a dismissed card sends nothing', async ({ page }) => {
+  const engine = 'checkd'
+  await login(page, 'admin')
+  await ready(page)
+  const mark = `e2e card downtime ${Date.now()}`
+  await answers(page, [
+    { kind: 'action', action: { backend: engine, action: 'downtime', targets: [{ host: 'gw1' }], comment: mark, hours: 1 } },
+    { kind: 'action', action: { backend: engine, action: 'comment', targets: [{ host: 'gw1' }], comment: `${mark} dismissed` } },
+    { kind: 'text', text: 'Proposed a downtime.' },
+    { kind: 'done', steps: 2 },
+  ])
+  await page.goto('/')
+  const panel = await ask(page, 'downtime for gw1')
+  const dismissed = panel.getByRole('group', { name: 'Comment: gw1' })
+  await dismissed.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(dismissed).toBeHidden()
+
+  const card = panel.getByRole('group', { name: 'Downtime: gw1' })
+  await card.getByLabel('Hours').fill('0')
+  await expect(card.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  await card.getByLabel('Hours').fill('3')
+  await card.getByRole('button', { name: 'Apply' }).click()
+  await expect(card.getByText('Sent')).toBeVisible()
+  await fits(page)
+
+  // The host's, and one for its services, each three hours long.
+  const ids: [number, number][] = []
+  await expect
+    .poll(async () => {
+      const rows = (await livestatus(engine, `GET downtimes\nColumns: id is_service start_time end_time\nFilter: host_name = gw1\nFilter: comment = ${mark}`)) as number[][]
+      ids.splice(0, ids.length, ...rows.map((r) => [r[0] ?? 0, r[1] ?? 0] as [number, number]))
+      return rows.length > 0 && rows.every((r) => (r[3] ?? 0) - (r[2] ?? 0) === 3 * 3600) && rows.some((r) => r[1] === 0) && rows.some((r) => r[1] === 1)
+    })
+    .toBe(true)
+  expect(await livestatus(engine, `GET comments\nColumns: id\nFilter: host_name = gw1\nFilter: comment = ${mark} dismissed`)).toEqual([])
+
+  for (const [id, service] of ids) await send(engine, `${service ? 'DEL_SVC_DOWNTIME' : 'DEL_HOST_DOWNTIME'};${id}`)
 })

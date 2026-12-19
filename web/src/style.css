@@ -691,6 +691,12 @@ fieldset.inline { border: 0; padding: 0; margin: 0; display: flex; gap: 0.75rem;
 .assistant .looked li::before { content: '↳ '; }
 .assistant form { display: flex; gap: 0.5rem; align-items: end; padding: 0.6rem 0.8rem; border-top: 1px solid var(--line); }
 .assistant textarea { flex: 1; resize: none; font: inherit; }
+.assistant-card { margin-top: 0.5rem; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 0.6rem; display: grid; gap: 0.4rem; }
+.assistant-card p { margin: 0; }
+.assistant-card .targets { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.assistant-card label { display: grid; gap: 0.2rem; font-size: 0.85rem; }
+.assistant-card input[type='number'] { width: 6rem; }
+.assistant-card .buttons { display: flex; gap: 0.5rem; justify-content: flex-end; }
 main.with-assistant { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
 @media (max-width: 40rem) {
   main.with-tabbar.with-assistant { padding-bottom: calc(8.5rem + env(safe-area-inset-bottom)); }

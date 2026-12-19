@@ -40,6 +40,14 @@ maintainer and no promised time to answer. Only the newest commit of
   to; listing a service's models fetches one page from that address. A
   kept key goes only to the address it was given for, over HTTPS or to
   this machine or the tailnet, never after a redirect.
+- **The assistant proposes; the user applies.** It may propose an
+  acknowledgement, a downtime (at most 7 days), a recheck or a comment
+  about at most 20 objects, as a card in the chat. Nothing is sent
+  until the user applies it, through the same command endpoint and
+  checks as the pages' buttons, and the audit log marks it. Text from a
+  monitored host can steer the model into a misleading card; the card
+  shows every object, the comment and how long, and can be changed or
+  dismissed.
 - **The same role installs agents.** It writes agent tokens into
   checkd's agents directory and makes install commands. A command's
   code fetches, once and within 15 minutes, a script with the host's

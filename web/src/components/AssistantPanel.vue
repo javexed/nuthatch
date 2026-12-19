@@ -4,6 +4,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { type About, useAssistant } from '../stores/assistant'
+import AssistantCard from './AssistantCard.vue'
 import Icon from './Icon.vue'
 
 const assistant = useAssistant()
@@ -37,7 +38,7 @@ function key(event: KeyboardEvent) {
 watch(
   () => {
     const last = assistant.turns[assistant.turns.length - 1]
-    return [assistant.turns.length, last?.text.length, last?.looked.length]
+    return [assistant.turns.length, last?.text.length, last?.looked.length, last?.cards.length]
   },
   async () => {
     await nextTick()
@@ -72,6 +73,9 @@ watch(
         </ul>
         <p v-if="t.text" class="text">{{ t.text }}</p>
         <p v-else-if="t.role === 'assistant' && !t.failed && assistant.busy && n === assistant.turns.length - 1" class="by">…</p>
+        <template v-for="(card, i) in t.cards" :key="`card-${i}`">
+          <AssistantCard v-if="card.state !== 'dismissed'" :card="card" />
+        </template>
         <p v-if="t.failed" class="error" role="alert">{{ t.failed }}</p>
       </li>
     </ol>
