@@ -658,15 +658,22 @@ export function buildApp(deps: Deps): Hono<Env> {
    */
   async function proposable(user: string, readOnly: boolean, action: AssistantAction): Promise<void> {
     if (readOnly) throw new Refused('this login may only read')
+    if ((await who(user)).roles.has('read_only')) throw new Refused('this user is read-only')
     const backend = deps.backends.find((b) => b.name === action.backend)
     if (!backend && !remotes.some((r) => r.owns(action.backend))) throw new Refused(`no backend '${action.backend}'`)
     const hosts = action.targets.filter((t) => t.service === undefined)
     const services = action.targets.filter((t) => t.service !== undefined)
     const missing: string[] = []
+    // A backend that did not answer is no proof the object is not there.
+    const failed = (found: QueryAnswer) => {
+      const why = Object.values(found.errors)[0]
+      if (why !== undefined) throw new Refused(`${action.backend}: ${why}`)
+    }
     if (hosts.length > 0) {
       const headers = hosts.map((t) => `Filter: name = ${t.host}`)
       if (hosts.length > 1) headers.push(`Or: ${hosts.length}`)
       const found = await queryAs(user, { table: 'hosts', columns: ['name'], headers, backends: [action.backend], limit: 100 })
+      failed(found)
       const there = new Set(found.rows.map((r) => String(r.name)))
       for (const t of hosts) if (!there.has(t.host)) missing.push(t.host)
     }
@@ -674,16 +681,23 @@ export function buildApp(deps: Deps): Hono<Env> {
       const headers = services.flatMap((t) => [`Filter: host_name = ${t.host}`, `Filter: description = ${t.service}`, 'And: 2'])
       if (services.length > 1) headers.push(`Or: ${services.length}`)
       const found = await queryAs(user, { table: 'services', columns: ['host_name', 'description'], headers, backends: [action.backend], limit: 100 })
+      failed(found)
       const there = new Set(found.rows.map((r) => `${String(r.host_name)}\0${String(r.description)}`))
       for (const t of services) if (!there.has(`${t.host}\0${t.service}`)) missing.push(`${t.host} / ${t.service}`)
     }
     if (missing.length > 0) throw new Refused(`not found on ${action.backend}, or not shown to this user: ${missing.join(', ')}`)
-    if (!backend) return
-    for (const t of action.targets) {
-      const target: Target = t.service === undefined ? { kind: 'host', host: t.host } : { kind: 'service', host: t.host, service: t.service }
-      const refusal = await commandRefusal(user, backend, target)
-      if (refusal !== undefined) throw new Refused(`${t.service === undefined ? t.host : `${t.host} / ${t.service}`}: ${refusal}`)
+    if (backend) {
+      for (const t of action.targets) {
+        const target: Target = t.service === undefined ? { kind: 'host', host: t.host } : { kind: 'service', host: t.host, service: t.service }
+        const refusal = await commandRefusal(user, backend, target)
+        if (refusal !== undefined) throw new Refused(`${t.service === undefined ? t.host : `${t.host} / ${t.service}`}: ${refusal}`)
+      }
     }
+    // Each card shown, so that commands marked as applied from one can be
+    // matched to it: the mark itself is the browser's word.
+    const names = action.targets.map((t) => (t.service === undefined ? t.host : `${t.host}/${t.service}`)).join(', ')
+    const extra = action.action === 'downtime' ? `, ${action.hours} h` : ''
+    deps.store.audit(user, action.backend, 'assistant proposed', `${action.action} ${names}${extra}${action.comment !== undefined ? `: ${action.comment}` : ''}`.slice(0, 2000))
   }
 
   /**

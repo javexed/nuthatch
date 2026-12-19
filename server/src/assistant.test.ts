@@ -212,6 +212,13 @@ describe('actions the assistant proposes', () => {
     }
     expect(r.proposed).toHaveLength(before)
 
+    // As small models fill fields: null and '' for left out, hours as text.
+    const loose = await propose('p6', { backend: 'site', action: 'recheck', targets: [{ host: 'web1', service: null }], comment: '', hours: null }, r)
+    expect(loose.action).toEqual({ backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] })
+    const texted = await propose('p7', { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching', hours: ' 3 ' }, r)
+    expect(texted.action).toMatchObject({ hours: 3 })
+    expect((await propose('p8', { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }], comment: 'patching', hours: '3h' }, r)).result.error).toBe(true)
+
     const refused = await propose('p4', { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] }, proposing('this user is read-only'))
     expect(refused).toEqual({ result: { id: 'p4', name: 'propose_action', error: true, content: 'this user is read-only' } })
     expect((await propose('p5', { backend: 'site', action: 'recheck', targets: [{ host: 'web1' }] }, reader())).result.error).toBe(true)
@@ -259,14 +266,16 @@ describe('actions the assistant proposes', () => {
 describe('proposed actions over HTTP', () => {
   function site(send: Send) {
     const lines: string[] = []
-    // ann: an admin. ops: a contact that may send commands. guest: one that may not.
-    const submits: Record<string, number> = { ann: 1, ops: 1, guest: 0 }
+    // ann: an admin. ops: a contact that may send commands. guest: one that
+    // may not. viewer: may, but has the role read_only.
+    const submits: Record<string, number> = { ann: 1, ops: 1, guest: 0, viewer: 1 }
     const backend: Backend = {
       name: 'site',
       query: async (request) => {
         if (request.startsWith('GET contactgroups')) return [['admins', ['ann']]]
         if (request.startsWith('GET contacts')) return [[submits[/Filter: name = (\S+)/.exec(request)?.[1] ?? ''] ?? 0]]
         if (request.includes('Stats:')) return [[1]]
+        if (request.includes('= broken')) throw new Error('the engine is not answering')
         if (request.startsWith('GET services\nColumns: host_name description')) return request.includes('= web1') ? [['web1', 'http']] : []
         if (request.startsWith('GET hosts\nColumns: name')) return request.includes('= web1') ? [['web1']] : []
         return []
@@ -277,13 +286,13 @@ describe('proposed actions over HTTP', () => {
       enforcesAuth: async () => true,
     }
     const store = new Store(':memory:')
-    const assistant = new Assistant(store, { on: true, model: 'claude-opus-5-5', effort: 'medium', users: ['ann', 'ops', 'guest'] }, { anthropic: anthropicModel(send) })
+    const assistant = new Assistant(store, { on: true, model: 'claude-opus-5-5', effort: 'medium', users: ['ann', 'ops', 'guest', 'viewer'] }, { anthropic: anthropicModel(send) })
     assistant.setKey('test-key-not-real-0123456789')
     const app = buildApp({
       backends: [backend],
       store,
       events: new Events([]),
-      roles: new RolesConfig({ authorized_contactgroup_for_all_hosts: ['admins'], authorized_contactgroup_for_all_host_commands: ['admins'] }),
+      roles: new RolesConfig({ authorized_contactgroup_for_all_hosts: ['admins'], authorized_contactgroup_for_all_host_commands: ['admins'], authorized_for_read_only: ['viewer'] }),
       limiter: new Limiter(),
       cookieSecure: false,
       assistant,
@@ -306,12 +315,36 @@ describe('proposed actions over HTTP', () => {
     expect(answer).toContain('event: action')
     expect(answer).toContain('"targets":[{"host":"web1","service":"http"}]')
     expect(lines).toEqual([])
+    // The card is in the audit log: what a mark of the browser's is matched to.
+    expect(store.auditTail(5).find((row) => row.action === 'assistant proposed')?.detail).toBe('acknowledge web1/http: known')
 
     const applied = await call('POST', '/api/v1/command', 'ops', { backend: 'site', command: 'ACKNOWLEDGE_SVC_PROBLEM', args: ['web1', 'http', '2', '1', '0', '-', 'known'], via: 'assistant' })
     expect(applied.status).toBe(200)
     expect(lines).toHaveLength(1)
     expect(store.auditTail(5).find((row) => row.action === 'command')?.detail).toMatch(/^\[\d+\] ACKNOWLEDGE_SVC_PROBLEM;web1;http;2;1;0;ops;known \(proposed by the assistant\)$/)
     expect((await call('POST', '/api/v1/command', 'ops', { backend: 'site', command: 'SCHEDULE_FORCED_HOST_CHECK', args: ['web1', '1'], via: 'chat' })).status).toBe(400)
+  })
+
+  it('checks hosts and services of one card together', async () => {
+    const both = scripted(
+      {
+        content: [{ type: 'tool_use' as const, id: 'u1', name: 'propose_action', input: { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }, { host: 'web1', service: 'http' }, { host: 'web9' }, { host: 'web9', service: 'disk' }], comment: 'move', hours: 4 } }],
+        stop: 'tool_use',
+      },
+      end,
+    )
+    await (await site(both).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'downtime' }] })).text()
+    expect(toolAnswer(both)).toMatchObject({ is_error: true, content: 'not found on site, or not shown to this user: web9, web9 / disk' })
+    const fine = scripted(
+      {
+        content: [{ type: 'tool_use' as const, id: 'u1', name: 'propose_action', input: { backend: 'site', action: 'downtime', targets: [{ host: 'web1' }, { host: 'web1', service: 'http' }], comment: 'move', hours: 4 } }],
+        stop: 'tool_use',
+      },
+      end,
+    )
+    const { call, store } = site(fine)
+    expect(await (await call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'downtime' }] })).text()).toContain('event: action')
+    expect(store.auditTail(5).find((row) => row.action === 'assistant proposed')?.detail).toBe('downtime web1, web1/http, 4 h: move')
   })
 
   it('shows no card for what the user may not send, or cannot see', async () => {
@@ -324,6 +357,15 @@ describe('proposed actions over HTTP', () => {
     const missing = await (await site(gone).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'ack http' }] })).text()
     expect(missing).not.toContain('event: action')
     expect(toolAnswer(gone)).toMatchObject({ is_error: true, content: 'not found on site, or not shown to this user: web9 / http' })
+
+    const viewer = scripted(ack('web1', 'http'), end)
+    await (await site(viewer).call('POST', '/api/v1/assistant', 'viewer', { turns: [{ role: 'user', text: 'ack http' }] })).text()
+    expect(toolAnswer(viewer)).toMatchObject({ is_error: true, content: 'this user is read-only' })
+
+    const down = scripted(ack('broken', 'http'), end)
+    await (await site(down).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'ack http' }] })).text()
+    expect(toolAnswer(down)?.is_error).toBe(true)
+    expect(toolAnswer(down)?.content).toContain('the engine is not answering')
 
     const elsewhere = scripted({ ...ack('web1', 'http'), content: [{ ...ack('web1', 'http').content[0]!, input: { backend: 'other', action: 'recheck', targets: [{ host: 'web1' }] } }] }, end)
     await (await site(elsewhere).call('POST', '/api/v1/assistant', 'ann', { turns: [{ role: 'user', text: 'recheck' }] })).text()

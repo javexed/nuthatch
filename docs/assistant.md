@@ -94,7 +94,10 @@ when). The comment and the hours can be changed; the objects cannot.
   the pages' buttons would (an acknowledgement that stays until the
   object recovers and notifies; a fixed downtime, for a host its
   services too) to the same endpoint, with the same checks as the user's
-  own clicks. The audit log marks them "(proposed by the assistant)".
+  own clicks. Each card shown is in the audit log ("assistant
+  proposed"), and the commands applied from it are marked "(proposed by
+  the assistant)": the browser says so, so the mark can be matched
+  against the cards, but it is not proof by itself.
 - A card is checked before it is shown: each object has to be there and
   shown to the user, and the user has to be allowed to send commands
   about it. Otherwise there is no card, and the model is told why. For a

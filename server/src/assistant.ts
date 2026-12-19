@@ -716,22 +716,26 @@ export async function propose(id: string, input: unknown, reader: Reader): Promi
       if (typeof t !== 'object' || t === null) throw new Refused('each target is { host, service }')
       const o = t as Record<string, unknown>
       const host = objectName(o.host, 'host')
-      const service = o.service === undefined || o.service === '' ? undefined : objectName(o.service, 'service')
+      // Small models send null or '' for "no service".
+      const service = o.service === undefined || o.service === null || o.service === '' ? undefined : objectName(o.service, 'service')
       const key = `${host}\0${service ?? ''}`
       if (seen.has(key)) continue
       seen.add(key)
       targets.push(service === undefined ? { host } : { host, service })
     }
     const action: AssistantAction = { backend, action: kind, targets }
+    // Left empty is as left out: small models fill every field.
+    const given = (v: unknown) => v !== undefined && v !== null && v !== ''
     if (kind === 'recheck') {
-      if (i.comment !== undefined || i.hours !== undefined) throw new Refused('a recheck takes no comment and no hours')
+      if (given(i.comment) || given(i.hours)) throw new Refused('a recheck takes no comment and no hours')
     } else {
       action.comment = oneLine(i.comment, 'comment', 500)
     }
     if (kind === 'downtime') {
-      if (typeof i.hours !== 'number' || !Number.isInteger(i.hours) || i.hours < 1 || i.hours > DOWNTIME_HOURS) throw new Refused(`hours is 1 to ${DOWNTIME_HOURS}`)
-      action.hours = i.hours
-    } else if (i.hours !== undefined) throw new Refused('only a downtime takes hours')
+      const hours = typeof i.hours === 'string' && /^\d{1,3}$/.test(i.hours.trim()) ? Number(i.hours.trim()) : i.hours
+      if (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 1 || hours > DOWNTIME_HOURS) throw new Refused(`hours is 1 to ${DOWNTIME_HOURS}`)
+      action.hours = hours
+    } else if (given(i.hours)) throw new Refused('only a downtime takes hours')
     await reader.propose(action)
     return {
       result: { id, name: PROPOSE.name, error: false, content: 'Shown to the person as a card. Nothing is done unless they apply it: do not say it was done.' },

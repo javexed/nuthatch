@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { AssistantAction, AssistantTurn, Command } from '@nuthatch/api'
 import { type Target, acknowledge, comment, downtime, recheck, targetName } from '../lib/commands'
 import { api } from './session'
@@ -115,13 +115,16 @@ export const useAssistant = defineStore('assistant', () => {
     let sent = 0
     for (const target of targets(card.action)) {
       try {
-        for (const command of commandsFor(card, target, now)) await api.command({ ...command, via: 'assistant' })
-        sent++
+        for (const command of commandsFor(card, target, now)) {
+          await api.command({ ...command, via: 'assistant' })
+          sent++
+        }
       } catch (err) {
         card.errors.push(`${targetName(target)}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
-    // Where nothing went, it can be tried again.
+    // Only where no command at all went can it be tried again: a second
+    // try would repeat what did.
     card.state = sent > 0 ? 'sent' : 'ready'
   }
 
@@ -130,5 +133,8 @@ export const useAssistant = defineStore('assistant', () => {
     turns.value = []
   }
 
-  return { open, turns, busy, ask, explain, stop, clear, apply }
+  /** Whether a card's commands are still going out. */
+  const sending = computed(() => turns.value.some((t) => t.cards.some((c) => c.state === 'sending')))
+
+  return { open, turns, busy, sending, ask, explain, stop, clear, apply }
 })

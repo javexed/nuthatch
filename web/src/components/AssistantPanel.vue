@@ -63,7 +63,7 @@ watch(
     <header>
       <strong>Assistant</strong>
       <span v-if="about" class="by">{{ about.service ?? about.host }}</span>
-      <button v-if="assistant.turns.length > 0" type="button" class="plain" :disabled="assistant.busy" @click="assistant.clear()">Clear</button>
+      <button v-if="assistant.turns.length > 0" type="button" class="plain" :disabled="assistant.busy || assistant.sending" @click="assistant.clear()">Clear</button>
       <button type="button" class="plain" aria-label="Close" @click="assistant.open = false">✕</button>
     </header>
     <ol ref="list" class="turns" aria-live="polite">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // An action the assistant proposes: shown in full, applied only by the
 // user, through the same command endpoint as the pages' buttons.
-import { computed } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { targetName } from '../lib/commands'
 import { type Card, targets, useAssistant } from '../stores/assistant'
 
@@ -14,7 +14,11 @@ const names = computed(() => targets(props.card.action).map(targetName))
 const commented = computed(() => props.card.action.action !== 'recheck')
 const downtime = computed(() => props.card.action.action === 'downtime')
 const hoursOk = computed(() => Number.isInteger(props.card.hours) && props.card.hours >= 1 && props.card.hours <= 168)
-const until = computed(() => (hoursOk.value ? new Date(Date.now() + props.card.hours * 3_600_000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''))
+// A downtime starts when it is applied: its end moves with the clock.
+const now = ref(Date.now())
+const tick = setInterval(() => (now.value = Date.now()), 30_000)
+onUnmounted(() => clearInterval(tick))
+const until = computed(() => (hoursOk.value ? new Date(now.value + props.card.hours * 3_600_000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''))
 const ready = computed(() => props.card.state === 'ready')
 const valid = computed(() => (!commented.value || props.card.comment.trim() !== '') && (!downtime.value || hoursOk.value))
 </script>
