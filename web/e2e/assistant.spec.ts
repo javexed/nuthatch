@@ -29,14 +29,14 @@ test('is offered once a key is set, and answers beside the page', async ({ page 
   if (!(await card.getByRole('switch', { name: 'On' }).isChecked())) {
     await card.getByRole('switch', { name: 'On' }).check()
     await card.getByLabel('Who may use it').fill('admin, ops')
-    await card.getByLabel('Service').selectOption('anthropic')
+    await card.getByRole('radio', { name: 'Claude' }).check()
     await card.getByLabel('Model').fill('claude-opus-5-5')
     await card.getByLabel('API key').fill('e2e-key-not-real-0000000000')
     await card.getByRole('button', { name: 'Save' }).click()
     await expect(open).toBeVisible()
   }
-  if ((await card.getByLabel('Service').inputValue()) !== 'anthropic') {
-    await card.getByLabel('Service').selectOption('anthropic')
+  if (!(await card.getByRole('radio', { name: 'Claude' }).isChecked())) {
+    await card.getByRole('radio', { name: 'Claude' }).check()
     await card.getByLabel('Model').fill('claude-opus-5-5')
     await card.getByLabel('API key').fill('e2e-key-not-real-0000000000')
     await card.getByRole('button', { name: 'Save' }).click()
@@ -98,26 +98,68 @@ test('explains a problem from its page', async ({ page }) => {
   await fits(page)
 })
 
-test('asks for what each service needs', async ({ page }) => {
+/** As the server: what answers at the address typed, and what is on this machine. */
+async function services(page: Page, answers: Record<string, Record<string, unknown>>, local: unknown[] = []) {
+  await page.route('**/api/v1/assistant/setup', (route) =>
+    route.fulfill({ json: { local, platform: 'linux', ollama_installed: false, hardware: { gpus: [{ name: 'GPU', total_gb: 8, free_gb: 6 }], ram_gb: 32, cpus: 8 } } }),
+  )
+  await page.route('**/api/v1/assistant/probe', (route) => {
+    const typed = (route.request().postDataJSON() as { address: string }).address
+    return route.fulfill({ json: { platform: 'linux', ...(answers[typed] ?? { hint: 'unknown-host' }) } })
+  })
+}
+
+test('asks for what each service needs, found at the address typed', async ({ page }) => {
   await login(page, 'admin')
+  await services(page, {
+    'gpu-box': { found: { service: 'ollama', url: 'http://gpu-box:11434', version: '0.40.19', models: 3 } },
+    'llm.example.com': { found: { service: 'openai', url: 'https://llm.example.com/v1', needs_key: true }, hint: 'needs-key', detail: 'it needs a key' },
+    '127.0.0.1': { hint: 'install-ollama', port: 11434, detail: 'connection refused' },
+    '192.0.2.5:11434': { hint: 'listen-remote', port: 11434 },
+  })
+  await page.route('**/api/v1/assistant/models', (route) => route.fulfill({ json: { models: [], tests: {} } }))
   await goTo(page, 'Config')
   const card = page.getByRole('form', { name: 'Assistant' })
   // Off shows nothing more; on shows the rest.
   await expect(card.getByRole('switch', { name: 'On' })).toBeChecked()
   await card.getByRole('switch', { name: 'On' }).uncheck()
-  await expect(card.getByLabel('Service')).toBeHidden()
+  await expect(card.getByRole('radio', { name: 'Claude' })).toBeHidden()
   await expect(card.getByLabel('Who may use it')).toBeHidden()
   await card.getByRole('switch', { name: 'On' }).check()
   await expect(card.getByLabel('Who may use it')).toHaveValue(/admin/)
-  await card.getByLabel('Service').selectOption('ollama')
-  await expect(card.getByLabel('Address')).toHaveAttribute('placeholder', 'http://127.0.0.1:11434')
+
+  await card.getByRole('radio', { name: 'At an address' }).check()
+  const address = card.getByLabel('Address', { exact: true })
+  // Nothing answers on this machine, nor is Ollama installed: how to.
+  await address.fill('')
+  await address.blur()
+  await expect(card.locator('.hint')).toContainText('Ollama is not installed on this machine')
+  await expect(card.locator('.hint code')).toHaveText('curl -fsSL https://ollama.com/install.sh | sh')
+
+  await address.fill('gpu-box')
+  await address.blur()
+  await expect(card.locator('.found')).toHaveText('Ollama 0.40.19 · 3 models')
+  await expect(card.locator('.hint')).toBeHidden()
   await expect(card.getByLabel('Context')).toBeVisible()
   await expect(card.getByLabel('Effort')).toBeHidden()
   // A local model needs no key.
   await expect(card.getByLabel('API key')).not.toHaveAttribute('required', '')
-  await card.getByLabel('Service').selectOption('openai')
+
+  await address.fill('llm.example.com')
+  await address.blur()
+  await expect(card.locator('.found')).toHaveText('OpenAI-compatible')
+  await expect(card.locator('.hint')).toHaveText('It needs an API key.')
   await expect(card.getByLabel('Context')).toBeHidden()
-  await card.getByLabel('Service').selectOption('anthropic')
+
+  await address.fill('192.0.2.5:11434')
+  await address.blur()
+  await expect(card.locator('.hint')).toContainText('Nothing answers on port 11434 there')
+  await expect(card.locator('.hint code')).toHaveText('sudo systemctl edit ollama')
+  await fits(page)
+
+  await card.getByRole('radio', { name: 'Claude' }).check()
+  await expect(card.getByLabel('Address', { exact: true })).toBeHidden()
+  await expect(card.locator('.hint')).toBeHidden()
   await expect(card.getByLabel('Effort')).toBeVisible()
   await fits(page)
 })
@@ -132,7 +174,11 @@ test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
   ]
   // As the server: tests are kept, and given with the list.
   const tests: Record<string, unknown> = {}
-  await page.route('**/api/v1/assistant/models', (route) => route.fulfill({ json: { models: details.map((d) => d.name), details, tests, suggested: [{ name: 'qwen3:14b', gpu_gb: 12 }] } }))
+  await page.route('**/api/v1/assistant/models', (route) =>
+    route.fulfill({
+      json: { models: details.map((d) => d.name), details, tests, suggested: [], hardware: { gpus: [{ name: 'GPU', total_gb: 8, free_gb: 6 }], ram_gb: 32, cpus: 8 }, advice: { gpu_gb: 8 } },
+    }),
+  )
   await page.route('**/api/v1/assistant/test', (route) => {
     const result = { ok: false, at: 1, seconds: 9, checks: [{ question: 'hosts down', ok: true, why: '' }, { question: 'services critical', ok: false, why: 'said 3, not 2' }] }
     tests[(route.request().postDataJSON() as { model: string }).model] = result
@@ -145,11 +191,17 @@ test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
     const steps = [{ kind: 'progress', status: 'pulling a1b2', total: 100, completed: 50 }, { kind: 'done' }]
     await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: steps.map((e) => `event: ${e.kind}\ndata: ${JSON.stringify(e)}\n\n`).join('') })
   })
+  await services(page, { '127.0.0.1:11434': { found: { service: 'ollama', url: 'http://127.0.0.1:11434', models: 4 } } })
+  await page.route('**/api/v1/assistant/model-size', (route) => route.fulfill({ json: { bytes: 9_300_000_000, gpu_gb: 13, fit: 'spills' } }))
   await goTo(page, 'Config')
   const card = page.getByRole('form', { name: 'Assistant' })
   const on = card.getByRole('switch', { name: 'On' })
   if (!(await on.isChecked())) await on.check()
-  await card.getByLabel('Service').selectOption('ollama')
+  await card.getByRole('radio', { name: 'At an address' }).check()
+  await card.getByLabel('Address', { exact: true }).fill('127.0.0.1:11434')
+  await card.getByLabel('Address', { exact: true }).blur()
+  // This machine's GPU, and what does well on it: nothing rated, here.
+  await expect(card.locator('.guide').first()).toHaveText('GPU · 8 GB, 6 GB free · No rated model does well with 8 GB.')
   const model = card.getByRole('combobox', { name: 'Model', exact: true })
   await expect(model.locator('optgroup[label="Recommended"] option')).toHaveText(['qwen3:8b · 8.2B'])
   await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['nimble-v3:9b · 9B'])
@@ -160,12 +212,14 @@ test('lists Ollama\'s models by use, and fetches one', async ({ page }) => {
   // Tried here: how it did here goes before the shipped rating.
   await model.selectOption('nimble-v3:9b')
   await card.getByRole('button', { name: 'Test' }).click()
-  await expect(card.getByRole('status')).toHaveText('Wrong, 9 s an answer; services critical: said 3, not 2')
+  await expect(card.locator('.test [role=status]')).toHaveText('Wrong, 9 s an answer; services critical: said 3, not 2')
   await expect(model.locator('optgroup[label="Poor"] option')).toHaveText(['mistral:7b · 7.2B', 'nimble-v3:9b · 9B · tested here'])
   await expect(card.locator('.dot.poor')).toBeVisible()
   // One that cannot call tools is shown, but cannot be chosen.
   await expect(model.locator('optgroup[label="Without tools"] option')).toBeDisabled()
   await card.getByLabel('Get a model').fill('qwen3:14b')
+  // Its size, and that it will not fit this GPU.
+  await expect(card.locator('.pull .size')).toHaveText('9.3 GB · too big for the GPU: slow')
   await card.getByRole('button', { name: 'Get' }).click()
   await expect(model.locator('optgroup[label="Untested"] option')).toHaveText(['qwen3:14b · 14.8B'])
   expect(pulled).toBe('qwen3:14b')

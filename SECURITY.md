@@ -39,7 +39,13 @@ maintainer and no promised time to answer. Only the newest commit of
   an address the server sends questions, and what the assistant reads,
   to; listing a service's models fetches one page from that address. A
   kept key goes only to the address it was given for, over HTTPS or to
-  this machine or the tailnet, never after a redirect.
+  this machine or the tailnet, never after a redirect. Finding a service
+  asks only the address typed (and its Ollama port), on fixed paths
+  (`/api/tags`, `/api/version`, `/v1/models`), and this machine's usual
+  model ports (127.0.0.1: 11434, 1234, 8080, 8000); each probe is in the
+  audit log. A model's size is read from Ollama's registry
+  (`registry.ollama.ai`), and this machine's GPUs from `nvidia-smi` and
+  `/sys/class/drm`.
 - **The assistant proposes; the user applies.** It may propose an
   acknowledgement, a downtime (at most 7 days), a recheck or a comment
   about at most 20 objects, as a card in the chat. Nothing is sent

@@ -17,17 +17,27 @@ which the user applies or not: see
 Someone with the role `config_edit` turns it on on the Config page,
 under Assistant: tick **On**, name who may use it (login names, or `*`
 for everyone who logs in; a paid service costs money per question, so
-name people), and pick the service:
+name people), and choose where the model is:
 
-| Service | Address (when left empty) | Key |
-|---|---|---|
-| Anthropic | `https://api.anthropic.com` | needed |
-| Ollama | `http://127.0.0.1:11434` | only where a proxy in front asks for one |
-| OpenAI-compatible | `https://api.openai.com/v1` | as the service asks |
+- **Claude**: Anthropic's API, with a key.
+- **At an address**: a model service, found by asking it. Type an
+  address or a host name (`gpu-box`, `192.0.2.5:1234`,
+  `https://llm.example.com`); nuthatch tries it (and, without a port,
+  Ollama's 11434) and says what answers: **Ollama** (`/api/tags`), an
+  **OpenAI-compatible** service (`/v1/models`: OpenAI, OpenRouter, vLLM,
+  llama.cpp's server, LM Studio, LocalAI and others), or **Anthropic**,
+  and how many models it has. When the page opens before anything is
+  set, a service answering on this machine's usual ports (11434 Ollama,
+  1234 LM Studio, 8080 llama.cpp, 8000 vLLM) is filled in.
 
-OpenAI-compatible covers OpenAI, OpenRouter, vLLM, llama.cpp's server,
-LM Studio, LocalAI and others: give the address up to and including `/v1`.
-The model field suggests the models the service lists.
+When nothing answers, or not as it should, one line says what to do:
+Ollama not installed on this machine (with the install command, or
+ollama.com's download page off Linux), installed but not running,
+listening only to itself on another machine (`OLLAMA_HOST=0.0.0.0`),
+no answer at all (a firewall), no such host, an untrusted certificate,
+something that is no model service, a key needed or refused, or an
+Ollama with no models yet. The model field lists the models the
+service has.
 
 - **Effort** (Anthropic): `low` to `max`. Higher looks further and costs
   more.
@@ -41,8 +51,11 @@ The model field suggests the models the service lists.
   model's size and colour: **green** did well in tests, **yellow** was
   right sometimes or is untested, **red** did poorly, or calls no tools
   and cannot be chosen.
-  **Get a model** has Ollama fetch one by its name (`qwen3:8b`) and
-  suggests the green ones not there yet, with the GPU memory each needs;
+  **Get a model** has Ollama fetch one by its name (`qwen3:8b`), says its
+  download size (from Ollama's registry) and, for an Ollama on this
+  machine, whether it fits the GPU, fits but the GPU is in use now, or
+  is too big and runs partly on the CPU; it suggests the green ones not
+  there yet, with the GPU memory each needs;
   a model is gigabytes, and leaving the page stops it.
 - **Test** tries the chosen model on this site: it asks which hosts are
   down (names, or none) and how many services are critical (the number
@@ -55,6 +68,9 @@ The model field suggests the models the service lists.
   local models follow the instructions less closely than Claude: they may
   write Markdown, or state a value they did not read.
 - Which Ollama model: see [Models that do well](#models-that-do-well).
+  For an Ollama on this machine, the page shows its GPUs (NVIDIA, AMD,
+  Apple) and memory, and the best rated model that fits them, or that
+  no rated model does well with that much: none does with 8 GB yet.
 - Which Claude model: Opus answers best, Sonnet costs less, Haiku least.
 
 The key is kept in the store and never shown again; Remove key takes it

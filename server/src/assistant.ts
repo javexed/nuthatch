@@ -15,7 +15,7 @@
 // to 20 objects, 7 days of downtime, and what the user may send anyway.
 
 import Anthropic from '@anthropic-ai/sdk'
-import { ASSISTANT_ACTIONS, type AssistantAction, type AssistantEvent, type AssistantSettings, type AssistantTurn, type ModelTest, type QueryAnswer } from '@nuthatch/api'
+import { ASSISTANT_ACTIONS, type AssistantAction, type AssistantEvent, type AssistantSettings, type AssistantTurn, type Hardware, type ModelTest, type ProbeAnswer, type QueryAnswer } from '@nuthatch/api'
 import { thin, type Series } from './graphs.ts'
 import {
   CONTEXTS,
@@ -48,6 +48,7 @@ import { Refused, TABLES } from './policy.ts'
 import { Forbidden } from './query.ts'
 import { rated, shippedRatings } from './ratings.ts'
 import { RemoteError } from './remote.ts'
+import { type ProbeDeps, candidates, hardware, isLocal, probe } from './setup.ts'
 import type { Store } from './store.ts'
 
 export { EFFORTS, type Effort } from './models.ts'
@@ -355,13 +356,16 @@ export class Assistant {
   /** The models a service offers, with the tests run on this site; from
    * Ollama, also each one's size, whether it calls tools, and its shipped
    * rating. */
-  async offered(given: Record<string, unknown>, signal: AbortSignal): Promise<{ models: string[]; details?: ModelInfo[]; tests: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[] }> {
+  async offered(
+    given: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ models: string[]; details?: ModelInfo[]; tests: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[]; hardware?: Hardware; advice?: { gpu_gb: number; best?: string } }> {
     const { service, url, key } = this.where(given)
     const tests: Record<string, ModelTest> = {}
     for (const [k, t] of Object.entries(this.tests())) if (k.startsWith(`${service} `)) tests[k.slice(service.length + 1)] = t
     if (service === 'ollama') {
       const { models: ratings } = shippedRatings()
-      const details = (await ollamaDetails(url, key, signal)).map((d) => {
+      const details = (await ollamaDetails(url, key, signal, this.fetcher)).map((d) => {
         const r = ratings[rated(d.name)]
         return { ...d, ...(r ? { rating: r.rating, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) } : {}) }
       })
@@ -369,13 +373,39 @@ export class Assistant {
       // while none is rated good, the mixed ones.
       const have = new Set(details.map((d) => rated(d.name)))
       const best = Object.values(ratings).some((r) => r.rating === 'good') ? 'good' : 'mixed'
-      const suggested = Object.entries(ratings)
+      let suggested = Object.entries(ratings)
         .filter(([name, r]) => r.rating === best && !have.has(name))
         .map(([name, r]) => ({ name, ...(r.gpu_gb !== undefined ? { gpu_gb: r.gpu_gb } : {}) }))
         .sort((a, b) => (a.gpu_gb ?? 99) - (b.gpu_gb ?? 99))
-      return { models: details.map((d) => d.name), details, tests, suggested }
+      // Ollama on this machine: what its GPUs hold decides what is worth
+      // suggesting, and which rated model, if any, does well there.
+      if (!isLocal(url)) return { models: details.map((d) => d.name), details, tests, suggested }
+      const hw = await this.machine()
+      const gpu = Math.round(hw.gpus.reduce((n, g) => n + g.total_gb, 0) * 10) / 10
+      const fits = (r: { gpu_gb?: number }) => r.gpu_gb !== undefined && r.gpu_gb <= gpu
+      suggested = suggested.filter(fits)
+      const ranked = Object.entries(ratings)
+        .filter(([, r]) => (r.rating === 'good' || r.rating === 'mixed') && fits(r))
+        .sort(([, a], [, b]) => (a.rating === b.rating ? (b.gpu_gb ?? 0) - (a.gpu_gb ?? 0) : a.rating === 'good' ? -1 : 1))
+      const top = ranked[0]?.[0]
+      return { models: details.map((d) => d.name), details, tests, suggested, hardware: hw, advice: { gpu_gb: gpu, ...(top ? { best: top } : {}) } }
     }
     return { models: await listModels(service, url, key, signal), tests }
+  }
+
+  /** What this machine has to run a model on; tests give their own. */
+  machine: () => Promise<Hardware> = () => hardware()
+  /** How setting up asks addresses and Ollama's registry; tests give their own. */
+  fetcher: typeof fetch = (...a) => fetch(...a)
+
+  /** What answers at an address typed; the kept key goes where it was given for. */
+  async probe(given: Record<string, unknown>, deps: ProbeDeps = {}): Promise<ProbeAnswer> {
+    if (typeof given.address !== 'string') throw new Refused('the address is a URL or a host name')
+    const was = this.settings()
+    const typed = given.key !== undefined && given.key !== '' ? checkKey(given.key) : ''
+    const tries = candidates(given.address)
+    const key = typed !== '' ? typed : was.key !== '' && tries.some((t) => t === was.url || `${t}/v1` === was.url || t === was.url.replace(/\/v1$/, '')) ? was.key : ''
+    return probe(given.address, key, { fetcher: this.fetcher, ...deps })
   }
 
   /** The tests run on this site, by "service model". */

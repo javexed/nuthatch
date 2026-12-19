@@ -2,7 +2,7 @@
 // The assistant's settings, for config_edit: on or off, for whom, which
 // service it asks, where, which model, and the key. The key is kept on the server, never shown
 // again.
-import type { AssistantService, AssistantSettings, ModelInfo, ModelTest } from '@nuthatch/api'
+import type { AssistantService, AssistantSettings, Hardware, ModelInfo, ModelSize, ModelTest, ProbeAnswer, SetupAnswer, SetupHint } from '@nuthatch/api'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, useSession } from '../stores/session'
 
@@ -40,6 +40,15 @@ const pullTotal = ref(0)
 const pullDone = ref(0)
 const busy = ref(false)
 const error = ref('')
+/** Claude, or a model service at an address, found by asking it. */
+const where = ref<'claude' | 'address'>('claude')
+const address = ref('')
+const probed = ref<ProbeAnswer | null>(null)
+const probing = ref(false)
+const setup = ref<SetupAnswer | null>(null)
+const hardware = ref<Hardware | null>(null)
+const advice = ref<{ gpu_gb: number; best?: string } | null>(null)
+const size = ref<ModelSize | null>(null)
 
 /** The kept key still goes with what the form shows. */
 const keyKept = computed(() => {
@@ -53,6 +62,8 @@ function show(s: AssistantSettings) {
   users.value = s.users.join(', ')
   service.value = s.service
   url.value = s.url === ADDRESS[s.service] ? '' : s.url
+  where.value = s.service === 'anthropic' && url.value === '' ? 'claude' : 'address'
+  address.value = where.value === 'address' ? s.url : ''
   model.value = s.model
   effort.value = s.effort
   context.value = s.context
@@ -66,12 +77,145 @@ async function list() {
     details.value = got.details ?? []
     tests.value = got.tests ?? {}
     suggested.value = got.suggested ?? []
+    hardware.value = got.hardware ?? null
+    advice.value = got.advice ?? null
   } catch {
     models.value = []
     details.value = []
     tests.value = {}
     suggested.value = []
+    hardware.value = null
+    advice.value = null
   }
+}
+
+/** Asks the address typed what it is, and takes what answers there. */
+async function probe() {
+  const typed = address.value.trim()
+  probed.value = null
+  if (typed === '') return
+  probing.value = true
+  try {
+    const got = await api.probeAssistant(typed, key.value.trim() || undefined)
+    if (address.value.trim() !== typed) return
+    probed.value = got
+    if (!got.found) {
+      models.value = []
+      details.value = []
+      hardware.value = null
+      advice.value = null
+      return
+    }
+    const before = service.value
+    service.value = got.found.service
+    url.value = got.found.url
+    if (got.found.service !== before) model.value = got.found.service === saved.value?.service ? saved.value.model : ''
+    void list()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    probing.value = false
+  }
+}
+
+/** What answers at the address, in a line. */
+const found = computed(() => {
+  const f = probed.value?.found
+  if (!f) return ''
+  return [`${NAMES[f.service]}${f.version ? ` ${f.version}` : ''}`, f.models !== undefined ? `${f.models} model${f.models === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
+})
+
+/** What is wrong, and what to do: shown only then. */
+const hint = computed<{ text: string; code?: string; link?: string } | null>(() => {
+  if (where.value !== 'address') return null
+  const p = probed.value
+  const platform = p?.platform ?? setup.value?.platform ?? ''
+  let h: SetupHint | undefined = p?.hint
+  // Nothing typed and nothing answers here: what this machine lacks.
+  if (!p && address.value.trim() === '' && setup.value && setup.value.local.length === 0) h = setup.value.ollama_installed ? 'start-ollama' : 'install-ollama'
+  const port = p?.port ?? 11434
+  switch (h) {
+    case 'install-ollama':
+      return platform === 'linux'
+        ? { text: 'Ollama is not installed on this machine. To install it:', code: 'curl -fsSL https://ollama.com/install.sh | sh' }
+        : { text: 'Ollama is not installed on this machine:', link: 'https://ollama.com/download' }
+    case 'start-ollama':
+      return platform === 'linux' ? { text: 'Ollama is installed but not running. To start it:', code: 'sudo systemctl enable --now ollama' } : { text: 'Ollama is installed but not running: start the Ollama app.' }
+    case 'listen-remote':
+      return { text: `Nothing answers on port ${port} there. If Ollama runs there, it listens only to itself: set OLLAMA_HOST=0.0.0.0 for it, with`, code: 'sudo systemctl edit ollama' }
+    case 'firewall':
+      return { text: `No answer from port ${port}: a firewall may be in the way.` }
+    case 'unknown-host':
+      return { text: 'No such host.' }
+    case 'tls':
+      return { text: `Its certificate is not trusted${p?.detail ? `: ${p.detail}` : '.'}` }
+    case 'not-a-model-service':
+      return { text: 'Something answers there, but not a model service.' }
+    case 'needs-key':
+      return { text: p?.detail === 'it needs a key' ? 'It needs an API key.' : `${(p?.detail ?? 'It needs an API key').replace(/^./, (c) => c.toUpperCase())}.` }
+    case 'no-models':
+      return { text: 'Ollama has no models yet: get one below.' }
+    default:
+      return null
+  }
+})
+
+/** This machine's GPUs, for an Ollama on it. */
+const gpuLine = computed(() => {
+  const hw = hardware.value
+  if (!hw || service.value !== 'ollama') return ''
+  if (hw.gpus.length === 0) return `No GPU · ${hw.ram_gb} GB memory`
+  return hw.gpus.map((g) => `${g.name} · ${g.total_gb} GB${g.free_gb !== undefined ? `, ${g.free_gb} GB free` : ''}`).join('; ')
+})
+const adviceLine = computed(() => {
+  const a = advice.value
+  if (!a || service.value !== 'ollama') return ''
+  if (a.best) return `Best rated for ${a.gpu_gb} GB: ${a.best}`
+  return a.gpu_gb > 0 ? `No rated model does well with ${a.gpu_gb} GB.` : 'No rated model does well without a GPU.'
+})
+
+/** Where the model is known: Claude, or a service that answered at the address. */
+const known = computed(() => where.value === 'claude' || !!probed.value?.found)
+
+const FITS = { fits: 'fits the GPU', busy: 'fits the GPU, which other programs use now', spills: 'too big for the GPU: slow' } as const
+const sizeLine = computed(() => {
+  const z = size.value
+  if (!z?.bytes) return ''
+  return [`${(z.bytes / 1e9).toFixed(1)} GB`, z.fit ? FITS[z.fit] : ''].filter(Boolean).join(' · ')
+})
+let sizing: ReturnType<typeof setTimeout> | undefined
+watch(pullName, (name) => {
+  clearTimeout(sizing)
+  size.value = null
+  if (name.trim() === '') return
+  sizing = setTimeout(async () => {
+    try {
+      const got = await api.modelSize(name.trim(), url.value.trim())
+      if (pullName.value === name) size.value = got
+    } catch {
+      size.value = null
+    }
+  }, 400)
+})
+
+watch(where, (now) => {
+  if (saved.value === null) return
+  probed.value = null
+  error.value = ''
+  if (now === 'claude') {
+    service.value = 'anthropic'
+    url.value = ''
+    model.value = saved.value.service === 'anthropic' ? saved.value.model : ''
+    void list()
+    return
+  }
+  if (address.value.trim() === '' && setup.value?.local[0]) address.value = setup.value.local[0].url
+  void probe()
+})
+
+function keyChanged() {
+  if (where.value === 'address') void probe()
+  else void list()
 }
 
 /** Ollama's models, sorted into those to use, those that call tools, and those that cannot. */
@@ -153,6 +297,7 @@ async function pull() {
 }
 
 onBeforeUnmount(() => {
+  clearTimeout(sizing)
   pulling.value?.abort()
   testing.value?.abort()
 })
@@ -186,18 +331,24 @@ async function save(removeKey = false) {
 
 onMounted(async () => {
   try {
-    show(await api.assistantSettings())
-    void list()
+    const s = await api.assistantSettings()
+    show(s)
+    try {
+      setup.value = await api.assistantSetup()
+    } catch {
+      setup.value = null
+    }
+    // Not set up yet, and a model service answers here: that one.
+    const local = setup.value?.local[0]
+    if (s.model === '' && local) {
+      where.value = 'address'
+      address.value = local.url
+    }
+    if (where.value === 'address') void probe()
+    else void list()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
-})
-
-watch(service, (now, before) => {
-  if (saved.value === null || now === before) return
-  url.value = ''
-  model.value = now === saved.value.service ? saved.value.model : ''
-  void list()
 })
 
 // Turned on with nobody named: the one turning it on.
@@ -219,16 +370,23 @@ watch(on, (now) => {
       Who may use it
       <input v-model="users" name="assistant-users" autocomplete="off" required placeholder="names, or * for everyone" />
     </label>
-    <label>
-      Service
-      <select v-model="service" name="assistant-service" :disabled="busy">
-        <option v-for="(name, s) in NAMES" :key="s" :value="s">{{ name }}</option>
-      </select>
-    </label>
-    <label>
+    <fieldset class="wide where">
+      <legend>Model service</legend>
+      <label class="check"><input v-model="where" type="radio" name="assistant-where" value="claude" :disabled="busy" /> Claude</label>
+      <label class="check"><input v-model="where" type="radio" name="assistant-where" value="address" :disabled="busy" /> At an address</label>
+    </fieldset>
+    <label v-if="where === 'address'" class="wide">
       Address
-      <input v-model="url" name="assistant-url" type="url" autocomplete="off" :placeholder="ADDRESS[service]" @change="list" />
+      <input v-model="address" name="assistant-address" autocomplete="off" placeholder="127.0.0.1:11434" aria-describedby="assistant-found" @change="probe" />
     </label>
+    <p v-if="where === 'address' && (probing || found)" id="assistant-found" class="wide found" role="status">{{ probing ? '…' : found }}</p>
+    <p v-if="hint" class="wide hint">
+      {{ hint.text }}
+      <code v-if="hint.code">{{ hint.code }}</code>
+      <a v-if="hint.link" :href="hint.link" target="_blank" rel="noopener">{{ hint.link }}</a>
+    </p>
+    <p v-if="gpuLine" class="wide guide">{{ gpuLine }}<template v-if="adviceLine"> · {{ adviceLine }}</template></p>
+    <template v-if="known">
     <label>
       Model
       <span v-if="offerList" class="rated">
@@ -285,6 +443,7 @@ watch(on, (now) => {
           <option v-for="r in suggested" :key="r.name" :value="r.name">{{ r.gpu_gb ? `${r.gpu_gb} GB` : '' }}</option>
         </datalist>
       </label>
+      <span v-if="sizeLine && !pulling" class="size">{{ sizeLine }}</span>
       <button v-if="!pulling" type="button" :disabled="pullName.trim() === ''" @click="pull">Get</button>
       <button v-else type="button" class="plain" @click="pulling.abort()">Stop</button>
       <span v-if="pulling" class="progress">
@@ -292,9 +451,10 @@ watch(on, (now) => {
         {{ pullStatus }}<template v-if="pullTotal > 0"> {{ Math.floor((pullDone / pullTotal) * 100) }}%</template>
       </span>
     </div>
+    </template>
     <label>
       API key
-      <input v-model="key" name="assistant-key" type="password" autocomplete="off" :required="service === 'anthropic' && !keyKept" :placeholder="keyKept ? 'kept' : ''" @change="list" />
+      <input v-model="key" name="assistant-key" type="password" autocomplete="off" :required="service === 'anthropic' && !keyKept" :placeholder="keyKept ? 'kept' : ''" @change="keyChanged" />
     </label>
     </div>
     <div v-if="on || on !== saved?.on" class="buttons">
@@ -358,5 +518,38 @@ option.good, option.mixed, option.untested, option.poor { color: var(--rated); }
 }
 .pull progress {
   flex: 0 1 12rem;
+}
+.pull .size,
+.found {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.where {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.where legend {
+  padding: 0;
+  margin-bottom: 0.3rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.hint {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.hint code {
+  display: block;
+  margin-top: 0.3rem;
+  padding: 0.35rem 0.5rem;
+  background: var(--bg);
+  border-radius: 0.3rem;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 </style>

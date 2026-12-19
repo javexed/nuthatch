@@ -77,6 +77,63 @@ export interface ModelInfo {
   gpu_gb?: number
 }
 
+/** A model service found at an address. */
+export interface FoundService {
+  service: AssistantService
+  /** The address to use: for an OpenAI-compatible service, up to /v1. */
+  url: string
+  version?: string
+  /** How many models it lists; unknown while it needs a key. */
+  models?: number
+  needs_key?: boolean
+}
+
+/** What is wrong, said as one line in the settings, with what to do. */
+export type SetupHint =
+  | 'install-ollama'
+  | 'start-ollama'
+  | 'listen-remote'
+  | 'firewall'
+  | 'unknown-host'
+  | 'tls'
+  | 'not-a-model-service'
+  | 'needs-key'
+  | 'no-models'
+
+/** An address tried: what answers there, or why nothing does. */
+export interface ProbeAnswer {
+  found?: FoundService
+  hint?: SetupHint
+  /** The port the hint is about. */
+  port?: number
+  detail?: string
+  /** The server's system (process.platform): which install line to show. */
+  platform: string
+}
+
+/** What this machine has to run a model on. */
+export interface Hardware {
+  gpus: { name: string; total_gb: number; free_gb?: number }[]
+  ram_gb: number
+  cpus: number
+}
+
+/** Model services that answer on this machine, and what it has. */
+export interface SetupAnswer {
+  local: FoundService[]
+  platform: string
+  ollama_installed: boolean
+  hardware: Hardware
+}
+
+/** A model's download, and whether it fits this machine's GPU. */
+export interface ModelSize {
+  bytes?: number
+  /** About what it needs on the GPU alone. */
+  gpu_gb?: number
+  fit?: 'fits' | 'busy' | 'spills'
+}
+
 /** A model tried on this site: each question, whether it was answered
  * right, and why not. `at` in seconds since 1970. */
 export interface ModelTest {

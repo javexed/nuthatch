@@ -6,7 +6,7 @@ import { createReadStream, readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
-import type { AgentRow, AssistantAction, AssistantState, BackendStatus, QueryAnswer, Role, Session as SessionAnswer, StatsAnswer } from '@nuthatch/api'
+import type { AgentRow, AssistantAction, AssistantState, BackendStatus, ModelSize, QueryAnswer, Role, Session as SessionAnswer, SetupAnswer, StatsAnswer } from '@nuthatch/api'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -15,7 +15,7 @@ import { streamSSE } from 'hono/streaming'
 import { type Htpasswd, type Limiter, type ProxyLogin, proxiedUser } from './auth.ts'
 import { type Assistant, type Reader, conversation, failure } from './assistant.ts'
 import { mcp } from './mcp.ts'
-import { ModelError } from './models.ts'
+import { ModelError, checkUrl } from './models.ts'
 import { type Agents, type Install, InstallCodes, type Pin, type Served, agentName, binaries, binariesVersion, binaryFor, engineOf, installCommand, linuxScript, sshCommand, windowsScript } from './agents.ts'
 import { AgentSigning, selfSigned, uploaded } from './signing.ts'
 import { Joins, joinScript } from './joins.ts'
@@ -38,6 +38,7 @@ import { type Prepared, applyStates, bindingsOf, prepare, statesFrom, wanted } f
 import { serialize } from './diagram/xml.ts'
 import { Forbidden, combine, combineStats, limits, rows, stats } from './query.ts'
 import { RemoteError, type RemoteSite } from './remote.ts'
+import { fit, isLocal, localServices, modelSize, needs, ollamaInstalled } from './setup.ts'
 import { type Store, now } from './store.ts'
 
 /** The package's version and the git commit it runs from (`0.1.0+df39664`);
@@ -1247,6 +1248,45 @@ export function buildApp(deps: Deps): Hono<Env> {
       if (err instanceof ModelError) throw new Refused(failure(err))
       throw err
     }
+  })
+
+  // What answers at an address typed, for config_edit: Ollama, an
+  // OpenAI-compatible service or Anthropic, or what to do when nothing does.
+  app.post('/api/v1/assistant/probe', async (c) => {
+    const { user, assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    const answer = await assistant.probe(sent)
+    const what = answer.found ? `${answer.found.service} at ${answer.found.url}${answer.hint ? `, ${answer.hint}` : ''}` : `${answer.hint ?? 'nothing'}${answer.detail ? `: ${answer.detail}` : ''}`
+    deps.store.audit(user, '', 'assistant probe', `${String(sent.address).slice(0, 300)}: ${what}`.slice(0, 600))
+    return c.json(answer)
+  })
+
+  // For the settings form, for config_edit: the model services that answer
+  // on this machine's usual ports, and what it has to run a model on.
+  app.get('/api/v1/assistant/setup', async (c) => {
+    const { assistant } = await assistantAdmin(c)
+    const [local, installed, hw] = await Promise.all([localServices(assistant.fetcher), ollamaInstalled(), assistant.machine()])
+    const answer: SetupAnswer = { local, platform: process.platform, ollama_installed: installed, hardware: hw }
+    return c.json(answer)
+  })
+
+  // A model's download size from Ollama's registry, and, for an Ollama on
+  // this machine, whether it fits its GPUs. For config_edit.
+  app.post('/api/v1/assistant/model-size', async (c) => {
+    const { assistant } = await assistantAdmin(c)
+    const sent = await body(c)
+    if (typeof sent.name !== 'string' || sent.name.length > 200) throw new Refused('name is a model name')
+    const bytes = await modelSize(sent.name, assistant.fetcher)
+    if (bytes === undefined) return c.json({} satisfies ModelSize)
+    const gpu = needs(bytes)
+    let local = false
+    try {
+      local = typeof sent.url === 'string' && sent.url.trim() !== '' && isLocal(checkUrl(sent.url, 'ollama'))
+    } catch {
+      local = false
+    }
+    const answer: ModelSize = { bytes, gpu_gb: gpu, ...(local ? { fit: fit(gpu, await assistant.machine()) } : {}) }
+    return c.json(answer)
   })
 
   // Ollama fetches a model, for config_edit: its progress as it comes. A

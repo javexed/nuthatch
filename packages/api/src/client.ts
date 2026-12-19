@@ -4,7 +4,7 @@
 // CSRF value with every request that changes something. Given a token
 // (the phone app), it sends that instead and needs neither.
 
-import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, DiagramAnswer, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PauseState, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, ModelInfo, ModelTest, PullEvent } from './types.ts'
+import type { Command, FirewallGap, ConfigChange, ConfigResult, ConfigState, Dashboard, DiagramAnswer, Discovery, DashboardDraft, GraphAnswer, ManyDowntime, PassiveInfo, PauseState, PushState, Query, QueryAnswer, ServerEvent, Session, Stats, StatsAnswer, TailnetMachine, Token, AgentInstall, AgentRow, AgentSigning, SshLogin, HostInventory, DeliverySettings, AssistantEvent, AssistantTurn, AssistantService, AssistantSettings, AssistantSettingsChange, McpSettings, Joins, Hardware, ModelInfo, ModelSize, ModelTest, ProbeAnswer, PullEvent, SetupAnswer } from './types.ts'
 
 /** How long the stream of events may say nothing before it is opened anew. */
 export const EVENTS_SILENCE = 40_000
@@ -392,8 +392,27 @@ export class Client {
     return this.call('PUT', '/api/v1/mcp/settings', { on })
   }
 
+  /** What answers at an address typed: a model service, or what to do (config_edit). */
+  probeAssistant(address: string, key?: string): Promise<ProbeAnswer> {
+    return this.call('POST', '/api/v1/assistant/probe', { address, ...(key ? { key } : {}) })
+  }
+
+  /** The model services answering on the server's machine, and its hardware (config_edit). */
+  assistantSetup(): Promise<SetupAnswer> {
+    return this.call('GET', '/api/v1/assistant/setup')
+  }
+
+  /** A model's download size, and whether it fits an Ollama on the server's machine (config_edit). */
+  modelSize(name: string, url: string): Promise<ModelSize> {
+    return this.call('POST', '/api/v1/assistant/model-size', { name, url })
+  }
+
   /** The models a service offers, for picking one (config_edit). */
-  assistantModels(service: AssistantService, url: string, key?: string): Promise<{ models: string[]; details?: ModelInfo[]; tests?: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[] }> {
+  assistantModels(
+    service: AssistantService,
+    url: string,
+    key?: string,
+  ): Promise<{ models: string[]; details?: ModelInfo[]; tests?: Record<string, ModelTest>; suggested?: { name: string; gpu_gb?: number }[]; hardware?: Hardware; advice?: { gpu_gb: number; best?: string } }> {
     return this.call('POST', '/api/v1/assistant/models', { service, url, ...(key ? { key } : {}) })
   }
 
