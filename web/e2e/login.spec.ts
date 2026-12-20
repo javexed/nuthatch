@@ -85,7 +85,8 @@ test('every notification is paused for a while, and resumed', async ({ page }) =
   const box = page.getByRole('region', { name: 'All notifications' })
   try {
     await box.getByRole('button', { name: '1 hour' }).click()
-    await expect(box).toContainText(/Paused until \d/)
+    // A pause that ends after midnight is shown with its day first: "Sun 12:47 AM".
+    await expect(box).toContainText(/Paused until (\p{L}+\.? )?\d/u)
     await expect.poll(sending).toEqual([0, 0])
     // It is said on every page for as long as it lasts.
     await expect(note).toBeVisible()
