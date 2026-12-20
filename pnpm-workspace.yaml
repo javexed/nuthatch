@@ -3,3 +3,8 @@ packages:
   - server
   - web
   - mobile
+
+overrides:
+  # @capacitor/cli 8 pulls tar 7, which has three denial-of-service fixes
+  # only in 8; the CLI uses just extract({ file, cwd }), which tar 8 keeps.
+  '@capacitor/cli>tar': ^8.1.10
